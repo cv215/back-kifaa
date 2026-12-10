@@ -157,7 +157,7 @@ public class PaymentService {
         } catch (PaymentProviderAdapter.ProviderException e) {
             throw providerError(e);
         }
-        p.attachProviderReference(init.providerReference(), now);
+        p.attachProviderReference(init.providerReference(), init.checkoutUrl(), now);
         audit.log(u.getId(), "PAYMENT_INITIATED", "Payment", p.getId(), purpose + " " + amount + "+" + fee + (providerCost > 0 ? " providerCost=" + providerCost : ""));
         return new Initiated(p, init.instructions());
     }
@@ -183,6 +183,19 @@ public class PaymentService {
             audit.logIndependent(null, "WEBHOOK_SIGNATURE_INVALID", "Provider", providerCode, null);
             throw new BusinessException("INVALID_SIGNATURE", HttpStatus.UNAUTHORIZED, "Invalid signature");
         }
+        applyProviderEvent(providerCode, ev, rawBody);
+    }
+
+    /**
+     * Statut final obtenu en interrogeant le prestataire (PaymentStatusJob) : MÊME traitement qu'une notification signée,
+     * avec le même identifiant d'événement, donc jamais appliqué deux fois si la notification arrive aussi.
+     */
+    @Transactional
+    public void applyVerifiedStatus(String providerCode, ProviderEvent ev, String source) {
+        applyProviderEvent(providerCode, ev, source);
+    }
+
+    private void applyProviderEvent(String providerCode, ProviderEvent ev, String rawBody) {
         if (webhookEvents.existsByProviderCodeAndEventId(providerCode, ev.eventId())) {
             return; // notification déjà reçue : aucun second traitement
         }

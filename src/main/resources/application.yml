@@ -7,11 +7,17 @@ spring:
   profiles:
     active: ${KIFAA_PROFILE:dev}
   datasource:
-    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:kifaa}?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=utf8
+    # DB_SSL_MODE : DISABLED (MySQL local / Docker), VERIFY_IDENTITY (base gérée Aiven : chiffrement + certificat et nom
+    # d'hôte vérifiés grâce à l'autorité certs/db-ca.pem installée dans l'image Docker).
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:kifaa}?sslMode=${DB_SSL_MODE:DISABLED}&serverTimezone=UTC&characterEncoding=utf8
     username: ${DB_USER}
     password: ${DB_PASSWORD}
+    driver-class-name: com.mysql.cj.jdbc.Driver
     hikari:
-      maximum-pool-size: 20
+      maximum-pool-size: ${DB_POOL_SIZE:5}
+      minimum-idle: 1
+      idle-timeout: 600000
+      connection-timeout: 30000
   jpa:
     open-in-view: false
     hibernate:

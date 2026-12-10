@@ -35,7 +35,7 @@ import org.springframework.web.client.RestClientResponseException;
  *   <li>Commission réelle : champs fee / net_amount / charged / fee_charge_mode de la notification transaction.*.</li>
  *   <li>Estimation d'un décaissement : grille GET /pricing/my-rates/ (tranche min_amount..max_amount, percent, fixed,
  *       floor_amount, cap_amount) ; la formule n'est pas publiée par SasPay : montant × percent / 100 + fixed, borné par
- *       floor/cap, arrondi au FCFA (à confirmer avec SasPay).</li>
+ *       floor/cap, arrondi au FCFA supérieur (à confirmer avec SasPay).</li>
  *   <li>Notifications : URL configurée dans le tableau de bord SasPay ; en-têtes X-Webhook-Signature
  *       (HMAC-SHA256 hex de « {timestamp}.{corps brut} ») et X-Webhook-Timestamp (tolérance 300 s).</li>
  * </ul>
@@ -153,12 +153,22 @@ public class SasPayPaymentProvider implements PaymentProviderAdapter {
 
         JsonNode res = post("/payments/softpay/", "pay-" + r.idempotencyKey(), body);
         String id = text(res, "id");
-        String checkoutUrl = text(res, "checkout_url");
-        String instructions = checkoutUrl != null && !checkoutUrl.isBlank()
-                ? "Finalisez le paiement sur la page sécurisée : " + checkoutUrl
-                : "Confirmez le paiement de " + r.amount() + " " + cfg.currency() + " sur votre téléphone ("
-                  + r.payer().phone() + ") en saisissant votre code secret.";
-        return new InitResult(id, instructions);
+        // checkout_url non vide (cas normal d'Orange Money, et possible pour tout réseau selon le routage SasPay) :
+        // AUCUNE demande n'arrive sur le téléphone, le client doit ouvrir cette page, sinon le paiement n'a jamais lieu.
+        String rawCheckout = text(res, "checkout_url");
+        String checkoutUrl = safeCheckoutUrl(rawCheckout);
+        if (rawCheckout != null && !rawCheckout.isBlank() && checkoutUrl == null) {
+            // Page annoncée mais adresse non https : ni lien douteux montré au client, ni « attendez la demande sur votre
+            // téléphone » (elle n'arriverait jamais). Le paiement est refusé et rien n'est enregistré chez KIFAA.
+            log.warn("SasPay softpay: checkout_url rejected (not https)");
+            throw new ProviderException("SasPay checkout_url not https", true, null);
+        }
+        if (checkoutUrl != null) {
+            return new InitResult(id, "Ouvrez la page de paiement sécurisée de l'opérateur pour finaliser le paiement de "
+                    + r.amount() + " " + cfg.currency() + ".", checkoutUrl);
+        }
+        return new InitResult(id, "Confirmez le paiement de " + r.amount() + " " + cfg.currency() + " sur votre téléphone ("
+                + r.payer().phone() + ") en saisissant votre code secret.");
     }
 
     // ---------- Décaissement ----------
@@ -216,6 +226,10 @@ public class SasPayPaymentProvider implements PaymentProviderAdapter {
         } catch (Exception e) {
             throw new InvalidSignatureException("Malformed SasPay event");
         }
+        return parseNode(root);
+    }
+
+    private ProviderEvent parseNode(JsonNode root) {
         String event = text(root, "event");
         JsonNode data = root.get("data");
         String id = data == null ? null : text(data, "id");
@@ -234,8 +248,77 @@ public class SasPayPaymentProvider implements PaymentProviderAdapter {
         String feeField = text(data, "fee") != null ? text(data, "fee") : text(data, "client_fee");
         String chargedField = text(data, "charged") != null ? text(data, "charged") : text(data, "debited_amount");
         return new ProviderEvent(id + ":" + event, id, outcome, wholeAmount(text(data, "amount") != null
-                ? text(data, "amount") : text(data, "requested_amount")), optionalAmount(feeField),
-                optionalAmount(text(data, "net_amount")), optionalAmount(chargedField), text(data, "fee_charge_mode"));
+                ? text(data, "amount") : text(data, "requested_amount")), feeAmount(feeField),
+                netAmount(text(data, "net_amount")), optionalAmount(chargedField), text(data, "fee_charge_mode"));
+    }
+
+    // ---------- Vérification active (filet de sécurité des notifications) ----------
+
+    /**
+     * GET /payments/{id}/verify/ ou /payouts/{id}/verify/ : SasPay revérifie l'état réel auprès de l'opérateur tant que
+     * l'opération est PENDING. Le statut final est converti en événement transaction.success / failed / cancelled portant
+     * le même identifiant que la notification correspondante (« id:événement ») : une opération n'est traitée qu'une fois,
+     * quel que soit le canal arrivé en premier.
+     */
+    @Override
+    public java.util.Optional<ProviderEvent> checkStatus(Kind kind, String providerReference) {
+        if (!enabled() || providerReference == null || !providerReference.matches("^[A-Za-z0-9-]{8,64}$")) {
+            return java.util.Optional.empty();
+        }
+        String path = (kind == Kind.PAYOUT ? "/payouts/" : "/payments/") + providerReference + "/verify/";
+        String raw;
+        try {
+            raw = http.get().uri(path).retrieve().body(String.class);
+        } catch (RestClientResponseException e) {
+            if (e.getStatusCode().value() == 429) {
+                throw new RateLimitedException("SasPay rate limit", e);
+            }
+            log.warn("SasPay verify {} -> HTTP {} {}", kind, e.getStatusCode().value(), forLog(e.getResponseBodyAsString()));
+            return java.util.Optional.empty(); // 404 / 401 / 403 : rien à conclure, rapprochement manuel si cela dure
+        } catch (Exception e) {
+            log.warn("SasPay verify {} unreachable: {}", kind, e.toString());
+            return java.util.Optional.empty();
+        }
+        return fromVerify(kind, providerReference, raw);
+    }
+
+    /** Réponse de /verify/ → événement final, ou vide (en cours, illisible, ou opération différente de celle demandée). */
+    java.util.Optional<ProviderEvent> fromVerify(Kind kind, String providerReference, String raw) {
+        JsonNode data;
+        try {
+            JsonNode root = mapper.readTree(raw);
+            data = root.has("data") && root.get("data").isObject() ? root.get("data") : root;
+        } catch (Exception e) {
+            log.warn("SasPay verify {}: unreadable response", kind);
+            return java.util.Optional.empty();
+        }
+        String status = text(data, "status");
+        String event = status == null ? null : switch (status) {
+            case "SUCCESS" -> "transaction.success";
+            case "FAILED" -> "transaction.failed";
+            case "CANCELLED" -> "transaction.cancelled";
+            default -> null; // PENDING (ou statut inconnu) : rien à conclure pour l'instant
+        };
+        if (event == null || !providerReference.equals(text(data, "id"))) {
+            return java.util.Optional.empty();
+        }
+        var root = mapper.createObjectNode();
+        root.put("event", event);
+        root.set("data", data);
+        return java.util.Optional.of(parseNode(root));
+    }
+
+    /** Page de paiement de l'opérateur : https uniquement, sinon ignorée (jamais de lien arbitraire montré au client). */
+    static String safeCheckoutUrl(String url) {
+        if (url == null || url.isBlank()) {
+            return null;
+        }
+        try {
+            URI u = URI.create(url.trim());
+            return "https".equalsIgnoreCase(u.getScheme()) && u.getHost() != null ? u.toString() : null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     // ---------- Outils ----------
@@ -259,6 +342,10 @@ public class SasPayPaymentProvider implements PaymentProviderAdapter {
                     .retrieve()
                     .body(String.class);
         } catch (RestClientResponseException e) {
+            if (e.getStatusCode().value() == 429) {
+                log.warn("SasPay {} -> HTTP 429 (rate limit)", path);
+                throw new RateLimitedException("SasPay rate limit", e);
+            }
             boolean refused = e.getStatusCode().is4xxClientError();
             log.warn("SasPay {} -> HTTP {} {}", path, e.getStatusCode().value(), forLog(e.getResponseBodyAsString()));
             throw new ProviderException("SasPay HTTP " + e.getStatusCode().value() + errorCode(e.getResponseBodyAsString()),
@@ -310,6 +397,30 @@ public class SasPayPaymentProvider implements PaymentProviderAdapter {
     /** null si absent ; -1 si illisible (le montant incohérent part alors en rapprochement manuel). */
     static Long optionalAmount(String value) {
         return value == null ? null : wholeAmount(value);
+    }
+
+    /*
+     * Commission SasPay : un pourcentage (ex. 3,5 % en encaissement), donc souvent avec centimes (35,35 sur 1 010 FCFA),
+     * alors que KIFAA tient ses comptes en FCFA entiers. Arrondi prudent et cohérent : commission au FCFA supérieur,
+     * net reçu au FCFA inférieur (35,35 / 974,65 → 36 / 974 : la somme reste égale au montant). Les livres KIFAA ne
+     * surestiment jamais l'argent réellement reçu ; l'écart (< 1 FCFA par opération) reste en faveur de KIFAA sur le
+     * solde SasPay. Le montant demandé et le montant débité, toujours entiers, restent contrôlés strictement.
+     */
+    static Long feeAmount(String value) {
+        return value == null ? null : rounded(value, java.math.RoundingMode.CEILING);
+    }
+
+    static Long netAmount(String value) {
+        return value == null ? null : rounded(value, java.math.RoundingMode.FLOOR);
+    }
+
+    private static long rounded(String value, java.math.RoundingMode mode) {
+        try {
+            BigDecimal v = new BigDecimal(value.trim());
+            return v.signum() < 0 ? -1 : v.setScale(0, mode).longValueExact();
+        } catch (ArithmeticException | NumberFormatException e) {
+            return -1;
+        }
     }
 
     // ---------- Grille tarifaire (estimation d'un décaissement) ----------
@@ -374,7 +485,8 @@ public class SasPayPaymentProvider implements PaymentProviderAdapter {
                 if (cap != null && fee.compareTo(cap) > 0) {
                     fee = cap;
                 }
-                return java.util.OptionalLong.of(fee.setScale(0, java.math.RoundingMode.HALF_UP).longValueExact());
+                // même arrondi que la commission réelle lue dans la notification (FCFA supérieur)
+                return java.util.OptionalLong.of(fee.setScale(0, java.math.RoundingMode.CEILING).longValueExact());
             }
             return java.util.OptionalLong.empty(); // montant hors des tranches publiées
         }

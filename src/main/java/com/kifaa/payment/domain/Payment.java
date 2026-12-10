@@ -45,6 +45,10 @@ public class Payment {
     @Column(name = "provider_reference")
     private String providerReference;
 
+    /** Page de paiement de l'opérateur à ouvrir par le client (https), quand il n'y a pas de demande sur le téléphone. */
+    @Column(name = "checkout_url", length = 1000)
+    private String checkoutUrl;
+
     @Column(nullable = false, updatable = false)
     private long amount;
 
@@ -111,8 +115,18 @@ public class Payment {
     }
 
     public void attachProviderReference(String ref, Instant now) {
+        attachProviderReference(ref, null, now);
+    }
+
+    public void attachProviderReference(String ref, String checkoutUrl, Instant now) {
         this.providerReference = ref;
+        this.checkoutUrl = checkoutUrl;
         this.updatedAt = now;
+    }
+
+    /** Lien de paiement, seulement tant que le paiement attend le client. */
+    public String getCheckoutUrl() {
+        return Status.PENDING.name().equals(status) ? checkoutUrl : null;
     }
 
     public void setStatus(Status s, Instant now) {

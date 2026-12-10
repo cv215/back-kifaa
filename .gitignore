@@ -7,6 +7,8 @@ target/
 .env.*
 !.env.example
 *.pem
+# Autorité de certification PUBLIQUE de la base gérée (aucune clé privée) : versionnée, utilisée par le Dockerfile
+!certs/db-ca.pem
 *.key
 *.p12
 *.jks

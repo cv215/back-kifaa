@@ -20,4 +20,10 @@ public interface PayoutRepository extends JpaRepository<Payout, Long> {
     Optional<Payout> findByReference(String reference);
 
     Page<Payout> findByUserIdOrderByCreatedAtDesc(Long userId, Pageable pageable);
+
+    /** Retraits transmis à l'agrégateur réel (hors simulation SBXP-) et toujours sans réponse, à revérifier. */
+    @Query("select p from Payout p where p.status = 'SENT' and p.providerReference is not null"
+            + " and p.providerReference not like 'SBXP-%' and p.createdAt between :from and :to order by p.createdAt asc")
+    java.util.List<Payout> sentAwaitingProvider(@Param("from") java.time.Instant from, @Param("to") java.time.Instant to,
+                                                Pageable page);
 }

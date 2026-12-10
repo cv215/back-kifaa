@@ -51,7 +51,26 @@ public interface PaymentProviderAdapter {
                          String destinationAccount) {
     }
 
-    record InitResult(String providerReference, String instructions) {
+    /**
+     * @param checkoutUrl page de paiement hébergée par l'opérateur (https), quand le paiement ne se fait pas par une demande
+     *                    poussée sur le téléphone : le client DOIT l'ouvrir, sinon aucun paiement n'a lieu. Null sinon.
+     */
+    record InitResult(String providerReference, String instructions, String checkoutUrl) {
+        public InitResult(String providerReference, String instructions) {
+            this(providerReference, instructions, null);
+        }
+    }
+
+    /** Nature de l'opération dont on demande le statut au prestataire. */
+    enum Kind { COLLECTION, PAYOUT }
+
+    /**
+     * Statut réel d'une opération, demandé au prestataire (filet de sécurité si une notification se perd).
+     * Vide tant que l'opération est en cours, ou si le prestataire n'offre pas cette vérification.
+     * L'événement rendu porte le MÊME identifiant que la notification correspondante : traité une seule fois.
+     */
+    default java.util.Optional<ProviderEvent> checkStatus(Kind kind, String providerReference) {
+        return java.util.Optional.empty();
     }
 
     /** PENDING : notification informative (création, test), à journaliser sans effet financier. */
@@ -89,6 +108,13 @@ public interface PaymentProviderAdapter {
         /** true : refus explicite (4xx) ; false : panne/délai, résultat inconnu côté prestataire. */
         public boolean refused() {
             return refused;
+        }
+    }
+
+    /** Limite de débit du prestataire atteinte (HTTP 429) : espacer les appels, ne pas boucler. */
+    class RateLimitedException extends ProviderException {
+        public RateLimitedException(String message, Throwable cause) {
+            super(message, false, cause);
         }
     }
 }

@@ -54,8 +54,8 @@ public class PaymentController {
     }
 
     public record PaymentView(String reference, String purpose, Long transactionId, String method, long amount, long fee,
-                              long total, String status, String environment, String instructions, Instant createdAt,
-                              Instant confirmedAt) {
+                              long total, String status, String environment, String instructions, String checkoutUrl,
+                              Instant createdAt, Instant confirmedAt) {
     }
 
     public record MethodsView(List<String> methods, boolean sandbox) {
@@ -139,7 +139,7 @@ public class PaymentController {
 
     static PaymentView view(Payment p, String instructions) {
         return new PaymentView(p.getReference(), p.getPurpose(), p.getTransactionId(), p.getMethod(), p.getAmount(),
-                p.getFee(), p.expectedTotal(), p.getStatus(), p.getEnvironment(), instructions, p.getCreatedAt(),
+                p.getFee(), p.expectedTotal(), p.getStatus(), p.getEnvironment(), instructions, p.getCheckoutUrl(), p.getCreatedAt(),
                 p.getConfirmedAt());
     }
 }

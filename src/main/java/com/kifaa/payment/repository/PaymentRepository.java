@@ -26,4 +26,10 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
     List<Payment> findByStatusInOrderByCreatedAtAsc(List<String> statuses);
 
     List<Payment> findByTransactionIdOrderByCreatedAtDesc(Long transactionId);
+
+    /** Paiements en attente chez un prestataire, à revérifier (les plus anciens d'abord). */
+    @Query("select p from Payment p where p.providerCode = :provider and p.status = 'PENDING' and p.providerReference is not null"
+            + " and p.createdAt between :from and :to order by p.createdAt asc")
+    List<Payment> pendingAtProvider(@Param("provider") String provider, @Param("from") java.time.Instant from,
+                                    @Param("to") java.time.Instant to, Pageable page);
 }
