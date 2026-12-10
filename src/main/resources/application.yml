@@ -9,7 +9,7 @@ spring:
   datasource:
     # DB_SSL_MODE : DISABLED (MySQL local / Docker), VERIFY_IDENTITY (base gérée Aiven : chiffrement + certificat et nom
     # d'hôte vérifiés grâce à l'autorité certs/db-ca.pem installée dans l'image Docker).
-    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:kifaa}?sslMode=${DB_SSL_MODE:DISABLED}&serverTimezone=UTC&characterEncoding=utf8
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:kifaa}?sslMode=${DB_SSL_MODE:VERIFY_IDENTITY}&allowPublicKeyRetrieval=false&serverTimezone=UTC&characterEncoding=utf8
     username: ${DB_USER}
     password: ${DB_PASSWORD}
     driver-class-name: com.mysql.cj.jdbc.Driver
