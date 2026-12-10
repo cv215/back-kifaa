@@ -1,0 +1,29 @@
+package com.kifaa.payment.repository;
+
+import com.kifaa.payment.domain.Payment;
+import jakarta.persistence.LockModeType;
+import java.util.List;
+import java.util.Optional;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+public interface PaymentRepository extends JpaRepository<Payment, Long> {
+
+    Optional<Payment> findByUserIdAndIdempotencyKey(Long userId, String key);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from Payment p where p.providerCode = :provider and p.providerReference = :ref")
+    Optional<Payment> lockByProviderReference(@Param("provider") String provider, @Param("ref") String ref);
+
+    Optional<Payment> findByReference(String reference);
+
+    Page<Payment> findByUserIdOrderByCreatedAtDesc(Long userId, Pageable pageable);
+
+    List<Payment> findByStatusInOrderByCreatedAtAsc(List<String> statuses);
+
+    List<Payment> findByTransactionIdOrderByCreatedAtDesc(Long transactionId);
+}

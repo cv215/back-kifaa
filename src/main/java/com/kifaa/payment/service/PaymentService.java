@@ -1,0 +1,327 @@
+package com.kifaa.payment.service;
+
+import com.kifaa.finance.service.FinancialEngine;
+import com.kifaa.finance.service.FinancialRuleService;
+import com.kifaa.identityaccess.domain.User;
+import com.kifaa.identityaccess.repository.UserProfileRepository;
+import com.kifaa.identityaccess.service.AuthService;
+import com.kifaa.ledger.domain.AccountKind;
+import com.kifaa.ledger.domain.JournalDraft;
+import com.kifaa.ledger.service.LedgerService;
+import com.kifaa.notification.UserNotifier;
+import com.kifaa.payment.domain.Payment;
+import com.kifaa.payment.domain.PaymentWebhookEvent;
+import com.kifaa.payment.provider.PaymentProviderAdapter;
+import com.kifaa.payment.provider.PaymentProviderAdapter.Outcome;
+import com.kifaa.payment.provider.PaymentProviderAdapter.ProviderEvent;
+import com.kifaa.payment.provider.ProviderRegistry;
+import com.kifaa.payment.provider.SandboxPaymentProvider;
+import com.kifaa.payment.repository.PaymentRepository;
+import com.kifaa.payment.repository.PaymentWebhookEventRepository;
+import com.kifaa.payout.Payout;
+import com.kifaa.payout.PayoutService;
+import com.kifaa.risk.FinanceGuard;
+import com.kifaa.shared.audit.AuditService;
+import com.kifaa.shared.config.AppEnvironment;
+import com.kifaa.shared.crypto.Hashing;
+import com.kifaa.shared.error.BusinessException;
+import com.kifaa.transaction.domain.Transaction;
+import com.kifaa.transaction.domain.TransactionStatus;
+import com.kifaa.transaction.service.TransactionService;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * Dépôts et paiements de transactions.
+ * Règle cardinale : un paiement n'est confirmé QUE par une notification du prestataire dont la signature
+ * a été vérifiée côté serveur. Aucune capture d'écran, aucune déclaration de l'utilisateur ne suffit.
+ */
+@Service
+public class PaymentService {
+
+    private final PaymentRepository payments;
+    private final PaymentWebhookEventRepository webhookEvents;
+    private final ProviderRegistry providers;
+    private final SandboxPaymentProvider sandbox;
+    private final FinancialEngine engine;
+    private final FinancialRuleService rules;
+    private final LedgerService ledger;
+    private final TransactionService transactions;
+    private final PayoutService payouts;
+    private final FinanceGuard guard;
+    private final UserNotifier notifier;
+    private final AuditService audit;
+    private final AppEnvironment env;
+    private final Clock clock;
+    private final UserProfileRepository profiles;
+
+    public PaymentService(PaymentRepository payments, PaymentWebhookEventRepository webhookEvents,
+                          ProviderRegistry providers, SandboxPaymentProvider sandbox, FinancialEngine engine, FinancialRuleService rules,
+                          LedgerService ledger, TransactionService transactions, PayoutService payouts,
+                          FinanceGuard guard, UserNotifier notifier, AuditService audit, AppEnvironment env, Clock clock,
+                          UserProfileRepository profiles) {
+        this.profiles = profiles;
+        this.payments = payments;
+        this.webhookEvents = webhookEvents;
+        this.providers = providers;
+        this.sandbox = sandbox;
+        this.engine = engine;
+        this.rules = rules;
+        this.ledger = ledger;
+        this.transactions = transactions;
+        this.payouts = payouts;
+        this.guard = guard;
+        this.notifier = notifier;
+        this.audit = audit;
+        this.env = env;
+        this.clock = clock;
+    }
+
+    public record Initiated(Payment payment, String instructions) {
+    }
+
+    /** Montant minimal d'un dépôt, en FCFA (décision du 8 décembre 2026). */
+    public static final long MIN_DEPOSIT = 1_000;
+
+    private static void requireDepositMinimum(long amount) {
+        if (amount < MIN_DEPOSIT) {
+            throw BusinessException.badRequest("DEPOSIT_BELOW_MINIMUM", "Minimum deposit amount is " + MIN_DEPOSIT + " FCFA");
+        }
+    }
+
+    /**
+     * Dépôt (moteur financier) : le client paie exactement le montant saisi ; à la confirmation de SASPAY, SD reçoit ce
+     * montant et SP le montant réellement reçu après commission SASPAY (lue dans la notification) ; CP = 0.
+     * Refusé tant qu'aucune version des règles financières n'a été approuvée et activée par le Super Admin.
+     */
+    @Transactional
+    public Initiated deposit(Long userId, String idempotencyKey, long amount, String method, String payerPhone) {
+        var existing = payments.findByUserIdAndIdempotencyKey(userId, idempotencyKey);
+        if (existing.isPresent()) {
+            return new Initiated(existing.get(), null);
+        }
+        requireDepositMinimum(amount);
+        User u = guard.requireEligible(userId, false);
+        PaymentProviderAdapter provider = providers.forMethod(method);
+        rules.requireActive();
+        return start(u, idempotencyKey, Payment.Purpose.DEPOSIT, null, provider, method, amount, 0, 0, payerPhone);
+    }
+
+    /** Paiement du total client d'une transaction acceptée par les deux parties. */
+    @Transactional
+    public Initiated payTransaction(Long userId, String idempotencyKey, Long txId, String method, String payerPhone) {
+        var existing = payments.findByUserIdAndIdempotencyKey(userId, idempotencyKey);
+        if (existing.isPresent()) {
+            return new Initiated(existing.get(), null);
+        }
+        Transaction tx = transactions.getAsParty(userId, txId, false);
+        if (!tx.isClient(userId)) {
+            throw BusinessException.forbidden("CLIENT_ONLY", "Only the client pays the transaction");
+        }
+        if (tx.getStatus() != TransactionStatus.AWAITING_PAYMENT) {
+            throw BusinessException.conflict("INVALID_TRANSACTION_STATE", "Transaction is not awaiting payment");
+        }
+        boolean pendingExists = payments.findByTransactionIdOrderByCreatedAtDesc(txId).stream().anyMatch(Payment::isPending);
+        if (pendingExists) {
+            throw BusinessException.conflict("PAYMENT_ALREADY_PENDING", "A payment is already in progress for this transaction");
+        }
+        User u = guard.requireEligible(userId, false);
+        PaymentProviderAdapter provider = providers.forMethod(method);
+        long total = transactions.currentTerms(tx).getClientTotal();
+        return start(u, idempotencyKey, Payment.Purpose.TRANSACTION_PAYMENT, txId, provider, method, total, 0, 0, payerPhone);
+    }
+
+    private Initiated start(User u, String key, Payment.Purpose purpose, Long txId, PaymentProviderAdapter provider,
+                            String method, long amount, long fee, long providerCost, String payerPhone) {
+        Instant now = Instant.now(clock);
+        Payment draft = new Payment("PAY-" + Hashing.alnumCode(12), key, u.getId(), purpose, txId,
+                provider.code(), method, amount, fee, env.financial(), now);
+        draft.absorbProviderCost(providerCost);
+        Payment p = payments.save(draft);
+        var profile = profiles.findByUserId(u.getId())
+                .orElseThrow(() -> BusinessException.unprocessable("PROFILE_REQUIRED", "User profile is required to pay"));
+        String phone = payerPhone == null || payerPhone.isBlank() ? u.getPhone() : AuthService.normalizePhone(payerPhone);
+        var payer = new PaymentProviderAdapter.Payer(phone, u.getEmail(), profile.getFirstName(), profile.getLastName());
+        PaymentProviderAdapter.InitResult init;
+        try {
+            // Clé stable par utilisateur et par demande : rejouer la même demande ne crée pas un second débit.
+            init = provider.initiateCollection(new PaymentProviderAdapter.CollectionRequest(method, p.getReference(),
+                    u.getId() + "-" + key, p.expectedTotal(), payer));
+        } catch (PaymentProviderAdapter.ProviderException e) {
+            throw providerError(e);
+        }
+        p.attachProviderReference(init.providerReference(), now);
+        audit.log(u.getId(), "PAYMENT_INITIATED", "Payment", p.getId(), purpose + " " + amount + "+" + fee + (providerCost > 0 ? " providerCost=" + providerCost : ""));
+        return new Initiated(p, init.instructions());
+    }
+
+    /** L'exception annule la transaction locale : aucun paiement n'est enregistré, le client peut rejouer sa demande. */
+    public static BusinessException providerError(PaymentProviderAdapter.ProviderException e) {
+        if (e.refused()) {
+            return BusinessException.unprocessable("PROVIDER_REFUSED", "The payment provider refused the request: " + e.getMessage());
+        }
+        return new BusinessException("PROVIDER_UNAVAILABLE", HttpStatus.BAD_GATEWAY,
+                "Payment provider unavailable; retry with the same Idempotency-Key");
+    }
+
+    // ---------- Notifications prestataires ----------
+
+    @Transactional
+    public void handleWebhook(String providerCode, Map<String, String> headers, String rawBody) {
+        PaymentProviderAdapter provider = providers.forCode(providerCode);
+        ProviderEvent ev;
+        try {
+            ev = provider.verifyAndParse(headers, rawBody);
+        } catch (PaymentProviderAdapter.InvalidSignatureException e) {
+            audit.logIndependent(null, "WEBHOOK_SIGNATURE_INVALID", "Provider", providerCode, null);
+            throw new BusinessException("INVALID_SIGNATURE", HttpStatus.UNAUTHORIZED, "Invalid signature");
+        }
+        if (webhookEvents.existsByProviderCodeAndEventId(providerCode, ev.eventId())) {
+            return; // notification déjà reçue : aucun second traitement
+        }
+        Instant now = Instant.now(clock);
+        PaymentWebhookEvent stored = webhookEvents.save(new PaymentWebhookEvent(providerCode, ev.eventId(), rawBody, true, now));
+        if (ev.outcome() == Outcome.PENDING) {
+            stored.processed(now); // notification informative : journalisée, sans effet financier
+            return;
+        }
+
+        var payment = payments.lockByProviderReference(providerCode, ev.providerReference());
+        if (payment.isPresent()) {
+            applyToPayment(payment.get(), providerCode, ev, now);
+        } else if (!payouts.handleProviderEvent(providerCode, ev)) {
+            audit.log(null, "WEBHOOK_UNMATCHED", "Provider", providerCode, ev.providerReference());
+        }
+        stored.processed(now);
+    }
+
+    private void applyToPayment(Payment p, String providerCode, ProviderEvent ev, Instant now) {
+        if (!p.isPending()) {
+            return; // déjà finalisé
+        }
+        if (ev.outcome() == Outcome.UNKNOWN || ev.amount() != p.expectedTotal()) {
+            // résultat incertain ou montant incohérent : aucun crédit, rapprochement manuel, pas de relance aveugle
+            p.setStatus(Payment.Status.UNKNOWN, now);
+            audit.log(null, "PAYMENT_UNCERTAIN", "Payment", p.getId(), "outcome=" + ev.outcome() + " amount=" + ev.amount());
+            return;
+        }
+        if (ev.outcome() == Outcome.FAILED) {
+            p.setStatus(Payment.Status.FAILED, now);
+            audit.log(null, "PAYMENT_FAILED", "Payment", p.getId(), null);
+            notifier.notify(p.getUserId(), "Paiement échoué / Payment failed", p.getReference());
+            return;
+        }
+        // Montant réellement reçu après commission SASPAY : lu dans la notification, jamais estimé.
+        Long net = netReceived(p, ev);
+        if (net == null) {
+            p.setStatus(Payment.Status.UNKNOWN, now);
+            audit.log(null, "PAYMENT_UNCERTAIN", "Payment", p.getId(), "provider fee missing or incoherent: fee=" + ev.fee()
+                    + " net=" + ev.netAmount() + " charged=" + ev.charged() + " mode=" + ev.feeMode());
+            return;
+        }
+        long saspayFee = p.expectedTotal() - net;
+        p.recordProviderCost(saspayFee);
+        p.setStatus(Payment.Status.CONFIRMED, now);
+        audit.log(null, "PAYMENT_CONFIRMED", "Payment", p.getId(), "provider=" + providerCode + " saspayFee=" + saspayFee);
+        if (Payment.Purpose.DEPOSIT.name().equals(p.getPurpose())) {
+            engine.deposit(p.getUserId(), p.getReference(), p.getProviderReference(), providerCode, p.getAmount(),
+                    p.expectedTotal(), net, p.getFee());
+            notifier.notify(p.getUserId(), "Dépôt confirmé / Deposit confirmed", p.getAmount() + " FCFA");
+            return;
+        }
+        Transaction tx = transactions.getAsParty(p.getUserId(), p.getTransactionId(), true);
+        if (tx.getStatus() == TransactionStatus.AWAITING_PAYMENT) {
+            transactions.markFunded(tx.getId(), providerCode, p.getReference());
+            engine.transactionPaymentFee(p.getUserId(), p.getReference(), p.getProviderReference(), providerCode, p.getAmount(), saspayFee);
+        } else {
+            // Transaction annulée/modifiée entre-temps : les fonds reçus restent au client, comme un dépôt (SD et SP).
+            engine.deposit(p.getUserId(), p.getReference(), p.getProviderReference(), providerCode, p.getAmount(),
+                    p.expectedTotal(), net, 0);
+            audit.log(null, "PAYMENT_UNAPPLIED", "Payment", p.getId(), "tx status=" + tx.getStatus());
+        }
+    }
+
+    /**
+     * Montant net reçu par KIFAA, d'après la notification : net_amount, ou montant - commission. Null si l'agrégateur ne
+     * le communique pas ou si les montants sont incohérents (le payeur aurait payé plus que le montant affiché : mode ADD_ON).
+     */
+    static Long netReceived(Payment p, ProviderEvent ev) {
+        long total = p.expectedTotal();
+        Long net = ev.netAmount() != null ? ev.netAmount() : ev.fee() != null ? total - ev.fee() : null;
+        if (net == null || net < 0 || net > total) {
+            return null;
+        }
+        if (ev.fee() != null && ev.fee() != total - net) {
+            return null;
+        }
+        if (ev.charged() != null && ev.charged() != total) {
+            return null;
+        }
+        return net;
+    }
+
+    // ---------- Simulation (SANDBOX uniquement) ----------
+
+    /** Produit une notification signée et la fait passer par EXACTEMENT le même chemin qu'un webhook réel. */
+    @Transactional
+    public void simulate(Long userId, String reference, Outcome outcome) {
+        if (!env.isSandbox()) {
+            throw BusinessException.forbidden("SANDBOX_DISABLED", "Simulation is only available in SANDBOX environment");
+        }
+        String providerRef;
+        long amount;
+        var payment = payments.findByReference(reference);
+        if (payment.isPresent()) {
+            if (!payment.get().getUserId().equals(userId)) {
+                throw BusinessException.notFound("PAYMENT_NOT_FOUND", "Not found");
+            }
+            if (!SandboxPaymentProvider.CODE.equals(payment.get().getProviderCode())) {
+                throw BusinessException.unprocessable("NOT_SIMULATED",
+                        "This payment goes through a real provider test environment: answer on the phone instead");
+            }
+            providerRef = payment.get().getProviderReference();
+            amount = payment.get().expectedTotal();
+        } else {
+            Payout po = payouts.ownedPayout(userId, reference);
+            if (po.getProviderReference() == null || !po.getProviderReference().startsWith("SBXP-")) {
+                throw BusinessException.unprocessable("NOT_SIMULATED", "This payout was not created by the simulator");
+            }
+            providerRef = po.getProviderReference();
+            amount = po.getAmount();
+        }
+        String[] body = new String[1];
+        Map<String, String> headers = sandbox.signedEvent(providerRef, outcome, amount, body);
+        handleWebhook(SandboxPaymentProvider.CODE, headers, body[0]);
+    }
+
+    // ---------- Lecture ----------
+
+    @Transactional(readOnly = true)
+    public Page<Payment> mine(Long userId, Pageable pageable) {
+        return payments.findByUserIdOrderByCreatedAtDesc(userId, pageable);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Payment> needingReconciliation() {
+        return payments.findByStatusInOrderByCreatedAtAsc(List.of(Payment.Status.PENDING.name(), Payment.Status.UNKNOWN.name()));
+    }
+
+    /** Contrôle d'un dépôt avant envoi : minimum, moyen couvert et règles financières actives. Le client paie le montant. */
+    @Transactional(readOnly = true)
+    public void checkDeposit(String method, long amount) {
+        requireDepositMinimum(amount);
+        providers.forMethod(method);
+        rules.requireActive();
+    }
+
+    public List<String> availableMethods() {
+        return providers.availableMethods();
+    }
+}

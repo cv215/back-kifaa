@@ -1,0 +1,180 @@
+spring:
+  application:
+    name: kifaa-backend
+  config:
+    # Lancement hors Docker : lit le fichier .env du projet (les variables d'environnement restent prioritaires)
+    import: "optional:file:.env[.properties],optional:file:../.env[.properties]"
+  profiles:
+    active: ${KIFAA_PROFILE:dev}
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:kifaa}?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=utf8
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 20
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none   # le schéma est géré exclusivement par Flyway
+    properties:
+      hibernate:
+        jdbc.time_zone: UTC
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  servlet:
+    multipart:
+      max-file-size: 25MB
+      max-request-size: 60MB
+  jackson:
+    default-property-inclusion: non_null
+    time-zone: UTC
+  autoconfigure:
+    # L'authentification passe uniquement par les jetons JWT : pas de compte Spring en mémoire,
+    # donc plus de « Using generated security password » écrit en clair dans les journaux.
+    exclude: org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
+  # Envoi des e-mails (codes, notifications) : SMTP, utilisé seulement si MAIL_ENABLED=true
+  mail:
+    host: ${MAIL_HOST:smtp.gmail.com}
+    port: ${MAIL_PORT:587}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    default-encoding: UTF-8
+    properties:
+      mail.smtp.auth: true
+      mail.smtp.starttls.enable: true
+      mail.smtp.starttls.required: true
+      mail.smtp.connectiontimeout: 10000
+      mail.smtp.timeout: 10000
+      mail.smtp.writetimeout: 10000
+# Journaux : chaque ligne porte l'identifiant de la requête (en-tête X-Request-Id) pour relier une erreur signalée à sa trace.
+logging:
+  pattern:
+    level: "%5p [%X{requestId:-}]"
+  level:
+    root: INFO
+
+server:
+  port: ${BACKEND_PORT:8081}
+  # Derrière nginx : l'adresse du client est lue dans X-Forwarded-For, uniquement si la requête vient d'un proxy
+  # interne (réseau Docker, localhost). Sans cela, tous les utilisateurs partageraient la même limite de débit.
+  forward-headers-strategy: native
+  error:
+    include-stacktrace: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      show-details: when_authorized
+  metrics:
+    tags:
+      application: kifaa-backend
+  health:
+    # Le serveur SMTP ne doit pas faire passer l'application « en panne » : il est surveillé par les journaux d'envoi.
+    mail:
+      enabled: false
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+    enabled: ${API_DOCS_ENABLED:true}
+  swagger-ui:
+    path: /swagger-ui.html
+    enabled: ${API_DOCS_ENABLED:true}
+
+kifaa:
+  mail:
+    enabled: ${MAIL_ENABLED:false}
+    # Adresse d'expédition (par défaut MAIL_USERNAME ; avec Gmail elle doit être celle du compte ou un alias validé)
+    from: ${MAIL_FROM:}
+    from-name: ${MAIL_FROM_NAME:KIFAA}
+  # Identité légale de l'éditeur (mentions légales, CGU, confidentialité : loi n° 2010/021, art. 30). Jamais devinée.
+  legal:
+    company-name: ${KIFAA_LEGAL_COMPANY_NAME:}
+    legal-form: ${KIFAA_LEGAL_FORM:}
+    share-capital: ${KIFAA_LEGAL_SHARE_CAPITAL:}
+    head-office: ${KIFAA_LEGAL_HEAD_OFFICE:}
+    rccm: ${KIFAA_LEGAL_RCCM:}
+    tax-id: ${KIFAA_LEGAL_TAX_ID:}
+    email: ${KIFAA_LEGAL_EMAIL:}
+    phone: ${KIFAA_LEGAL_PHONE:}
+    publication-director: ${KIFAA_LEGAL_PUBLICATION_DIRECTOR:}
+    data-protection-email: ${KIFAA_LEGAL_DATA_PROTECTION_EMAIL:}
+    hosting-provider: ${KIFAA_LEGAL_HOSTING_PROVIDER:}
+    hosting-address: ${KIFAA_LEGAL_HOSTING_ADDRESS:}
+    authorization: ${KIFAA_LEGAL_AUTHORIZATION:}
+    # Pièces d'identité conservées N ans après la clôture du compte, puis détruites (KycRetentionJob)
+    kyc-retention-years: ${KIFAA_KYC_RETENTION_YEARS:10}
+    # Durée de conservation des sauvegardes (même valeur que le service « backup »), citée dans la politique de confidentialité
+    backup-retention-days: ${BACKUP_RETENTION_DAYS:14}
+  push:
+    # Contact déclaré aux services push (mailto: ou https://), exigé par Apple. Vide : adresse d'expédition des e-mails.
+    subject: ${KIFAA_PUSH_SUBJECT:}
+  analytics:
+    # En-têtes de géolocalisation posés par un proxy de confiance (ex. Cloudflare : CF-IPCountry, CF-IPCity).
+    # Vides par défaut : pays et ville des visiteurs non déterminés plutôt que devinés.
+    country-header: ${ANALYTICS_COUNTRY_HEADER:}
+    city-header: ${ANALYTICS_CITY_HEADER:}
+  security:
+    jwt-secret: ${JWT_SECRET}
+    access-token-minutes: ${JWT_ACCESS_MINUTES:15}
+    refresh-token-days: ${JWT_REFRESH_DAYS:7}
+    # Code PIN financier
+    max-failed-logins: ${MAX_FAILED_LOGINS:5}
+    lock-minutes: ${LOCK_MINUTES:30}
+    # Connexion : après N échecs, blocage 10 min puis 20 min ; au palier suivant, compte bloqué jusqu'au service client
+    login-max-attempts: ${LOGIN_MAX_ATTEMPTS:4}
+    login-lock-steps-minutes: ${LOGIN_LOCK_STEPS_MINUTES:10,20}
+    otp-ttl-minutes: ${OTP_TTL_MINUTES:10}
+    otp-max-attempts: ${OTP_MAX_ATTEMPTS:5}
+    rate-limit-per-minute: ${RATE_LIMIT_PER_MINUTE:120}
+    auth-rate-limit-per-minute: ${AUTH_RATE_LIMIT_PER_MINUTE:20}
+    cors-allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:4200}
+  bootstrap:
+    super-admin-email: ${KIFAA_SUPERADMIN_EMAIL:}
+    super-admin-phone: ${KIFAA_SUPERADMIN_PHONE:}
+    super-admin-password: ${KIFAA_SUPERADMIN_PASSWORD:}
+    super-admin-first-name: ${KIFAA_SUPERADMIN_FIRST_NAME:Super}
+    super-admin-last-name: ${KIFAA_SUPERADMIN_LAST_NAME:Admin}
+  transaction:
+    # Décision validée (CDC §9) : 24 h. Exceptions : voir DECISIONS_A_VALIDER.md D10.
+    security-window-hours: ${KIFAA_SECURITY_WINDOW_HOURS:24}
+    release-job-cron: ${KIFAA_RELEASE_JOB_CRON:0 * * * * *}
+  risk:
+    require-kyc-for-finance: ${KIFAA_REQUIRE_KYC_FOR_FINANCE:true}
+  payments:
+    # SANDBOX = simulation technique. Interdit en profil prod (voir SandboxGuard).
+    sandbox-enabled: ${KIFAA_PAYMENT_SANDBOX_ENABLED:false}
+    sandbox-webhook-secret: ${KIFAA_SANDBOX_WEBHOOK_SECRET:}
+    # Agrégateur SasPay (MTN MoMo / Orange Money). En SANDBOX Kifaa : sandbox-api.saspay.me + clé sk_test_ obligatoires.
+    saspay:
+      enabled: ${KIFAA_SASPAY_ENABLED:false}
+      base-url: ${KIFAA_SASPAY_BASE_URL:https://sandbox-api.saspay.me/api/v1}
+      api-key: ${KIFAA_SASPAY_API_KEY:}
+      webhook-secret: ${KIFAA_SASPAY_WEBHOOK_SECRET:}
+      country: ${KIFAA_SASPAY_COUNTRY:CM}
+      currency: ${KIFAA_SASPAY_CURRENCY:XAF}
+      timeout-seconds: ${KIFAA_SASPAY_TIMEOUT_SECONDS:20}
+  storage:
+    endpoint: ${S3_ENDPOINT:http://localhost:9000}
+    region: ${S3_REGION:us-east-1}
+    bucket: ${S3_BUCKET:kifaa-private}
+    access-key: ${S3_ACCESS_KEY:}
+    secret-key: ${S3_SECRET_KEY:}
+    max-upload-bytes: 10485760
+
+---
+# Production : la documentation interactive de l'API n'est pas exposée.
+spring:
+  config:
+    activate:
+      on-profile: prod
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false

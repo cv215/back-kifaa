@@ -1,0 +1,22 @@
+# Compilation
+target/
+*.class
+
+# Secrets et configuration locale : jamais dans Git
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+
+# Journaux
+*.log
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

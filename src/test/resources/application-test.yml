@@ -1,0 +1,28 @@
+# Profil de test : valeurs factices réservées aux tests automatisés (aucun secret réel).
+spring:
+  datasource:
+    username: test
+    password: test
+  # Jamais de vrai e-mail pendant les tests : le .env du projet (MAIL_ENABLED=true, compte Gmail) est importé
+  # hors Docker ; sans ces lignes chaque passage de la suite épuise le quota d'envoi quotidien de Gmail.
+  mail:
+    host: localhost
+    username: ""
+    password: ""
+kifaa:
+  mail:
+    enabled: false
+  security:
+    jwt-secret: test-only-jwt-secret-0123456789abcdef0123456789abcdef0123456789abcdef
+  transaction:
+    security-window-hours: 0
+    release-job-cron: "-"
+  risk:
+    require-kyc-for-finance: false
+  payments:
+    sandbox-enabled: true
+    sandbox-webhook-secret: test-only-sandbox-secret-0123456789abcdef
+  storage:
+    access-key: test
+    secret-key: test
+DATA_ENCRYPTION_KEY: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
