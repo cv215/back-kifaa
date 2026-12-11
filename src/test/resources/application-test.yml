@@ -22,7 +22,4 @@ kifaa:
   payments:
     sandbox-enabled: true
     sandbox-webhook-secret: test-only-sandbox-secret-0123456789abcdef
-  storage:
-    access-key: test
-    secret-key: test
 DATA_ENCRYPTION_KEY: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=

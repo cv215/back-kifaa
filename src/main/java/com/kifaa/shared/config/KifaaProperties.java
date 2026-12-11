@@ -34,7 +34,6 @@ public record KifaaProperties(Security security, Bootstrap bootstrap, Transactio
                          String currency, int timeoutSeconds) {
     }
 
-    public record Storage(String endpoint, String region, String bucket, String accessKey, String secretKey,
-                          long maxUploadBytes) {
+    public record Storage(long maxUploadBytes) {
     }
 }

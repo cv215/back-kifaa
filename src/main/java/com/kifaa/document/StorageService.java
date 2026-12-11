@@ -1,76 +1,71 @@
 package com.kifaa.document;
 
-import com.kifaa.shared.config.KifaaProperties;
 import com.kifaa.shared.crypto.DataEncryptionService;
-import java.net.URI;
+import java.io.ByteArrayOutputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.core.sync.RequestBody;
-import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.s3.S3Client;
-import software.amazon.awssdk.services.s3.S3Configuration;
-import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
-import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
-import software.amazon.awssdk.services.s3.model.GetObjectRequest;
-import software.amazon.awssdk.services.s3.model.HeadBucketRequest;
-import software.amazon.awssdk.services.s3.model.NoSuchBucketException;
-import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Stockage objet privé compatible S3 (MinIO en développement).
- * Les fichiers sont chiffrés côté application (AES-256-GCM) AVANT l'envoi : même un accès
- * au bucket ne donne pas accès au contenu des pièces d'identité.
+ * Stockage privé des fichiers des utilisateurs dans MySQL (table stored_files).
+ * Chaque fichier est chiffré côté application (AES-256-GCM) AVANT l'écriture : même un accès
+ * à la base ou à une sauvegarde ne donne pas accès au contenu des pièces d'identité et des photos.
+ * Le fichier chiffré est découpé en morceaux de 256 Ko, pour rester sous la limite max_allowed_packet du serveur.
+ * Appelé dans une transaction, l'enregistrement est annulé avec elle : jamais de fichier orphelin.
  */
 @Service
 public class StorageService {
 
-    private final S3Client s3;
-    private final String bucket;
-    private final DataEncryptionService crypto;
-    private volatile boolean bucketChecked;
+    static final int CHUNK_BYTES = 256 * 1024;
 
-    public StorageService(KifaaProperties props, DataEncryptionService crypto) {
-        var st = props.storage();
-        this.bucket = st.bucket();
+    private final JdbcTemplate jdbc;
+    private final DataEncryptionService crypto;
+    private final TransactionTemplate separate;
+
+    public StorageService(JdbcTemplate jdbc, DataEncryptionService crypto, PlatformTransactionManager tx) {
+        this.jdbc = jdbc;
         this.crypto = crypto;
-        this.s3 = S3Client.builder()
-                .endpointOverride(URI.create(st.endpoint()))
-                .region(Region.of(st.region()))
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(st.accessKey(), st.secretKey())))
-                .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
-                // Sommes de contrôle seulement quand l'opération l'exige : compatibilité avec les stockages S3 hors AWS
-                // (Cloudflare R2, Backblaze B2, MinIO), qui refusent parfois les en-têtes ajoutés par défaut depuis le SDK 2.30.
-                .requestChecksumCalculation(software.amazon.awssdk.core.checksums.RequestChecksumCalculation.WHEN_REQUIRED)
-                .responseChecksumValidation(software.amazon.awssdk.core.checksums.ResponseChecksumValidation.WHEN_REQUIRED)
-                .build();
+        this.separate = new TransactionTemplate(tx);
+        this.separate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     public void putEncrypted(String key, byte[] content) {
-        ensureBucket();
-        s3.putObject(PutObjectRequest.builder().bucket(bucket).key(key).contentType("application/octet-stream").build(),
-                RequestBody.fromBytes(crypto.encryptBytes(content)));
+        byte[] sealed = crypto.encryptBytes(content);
+        List<Object[]> rows = new ArrayList<>();
+        for (int off = 0, n = 0; off < sealed.length; off += CHUNK_BYTES, n++) {
+            rows.add(new Object[] {key, n, Arrays.copyOfRange(sealed, off, Math.min(sealed.length, off + CHUNK_BYTES))});
+        }
+        jdbc.update("DELETE FROM stored_files WHERE object_key = ?", key);
+        jdbc.batchUpdate("INSERT INTO stored_files (object_key, chunk_no, content) VALUES (?, ?, ?)", rows);
     }
 
     public byte[] getDecrypted(String key) {
-        return crypto.decryptBytes(s3.getObjectAsBytes(GetObjectRequest.builder().bucket(bucket).key(key).build()).asByteArray());
-    }
-
-    public void delete(String key) {
-        s3.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(key).build());
-    }
-
-    private void ensureBucket() {
-        if (bucketChecked) {
-            return;
+        ByteArrayOutputStream sealed = new ByteArrayOutputStream();
+        jdbc.query("SELECT content FROM stored_files WHERE object_key = ? ORDER BY chunk_no",
+                rs -> { sealed.writeBytes(rs.getBytes(1)); }, key);
+        if (sealed.size() == 0) {
+            throw new StoredFileNotFoundException(key);
         }
-        synchronized (this) {
-            try {
-                s3.headBucket(HeadBucketRequest.builder().bucket(bucket).build());
-            } catch (NoSuchBucketException e) {
-                s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());
-            }
-            bucketChecked = true;
+        return crypto.decryptBytes(sealed.toByteArray());
+    }
+
+    /**
+     * Suppression dans sa propre transaction : les appelants l'exécutent souvent après la validation de la leur
+     * (afterCommit), où une écriture sur la connexion d'origine ne serait jamais validée.
+     */
+    public void delete(String key) {
+        separate.executeWithoutResult(s -> jdbc.update("DELETE FROM stored_files WHERE object_key = ?", key));
+    }
+
+    /** Fichier absent : traité comme une erreur interne (une référence en base pointe toujours vers un fichier). */
+    public static class StoredFileNotFoundException extends RuntimeException {
+        public StoredFileNotFoundException(String key) {
+            super("Stored file not found: " + key);
         }
     }
 }

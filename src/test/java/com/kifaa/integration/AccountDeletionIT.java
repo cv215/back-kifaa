@@ -33,7 +33,6 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -48,18 +47,11 @@ class AccountDeletionIT {
     static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4").withDatabaseName("kifaa")
             .withCommand("--log-bin-trust-function-creators=1");
 
-    @Container
-    static final GenericContainer<?> S3 = new GenericContainer<>("pgsty/silo:latest").withCommand("server", "/data")
-            .withEnv("MINIO_ROOT_USER", "testaccess").withEnv("MINIO_ROOT_PASSWORD", "testsecret123").withExposedPorts(9000);
-
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry r) {
         r.add("spring.datasource.url", MYSQL::getJdbcUrl);
         r.add("spring.datasource.username", MYSQL::getUsername);
         r.add("spring.datasource.password", MYSQL::getPassword);
-        r.add("kifaa.storage.endpoint", () -> "http://" + S3.getHost() + ":" + S3.getMappedPort(9000));
-        r.add("kifaa.storage.access-key", () -> "testaccess");
-        r.add("kifaa.storage.secret-key", () -> "testsecret123");
     }
 
     @MockitoBean NotificationSender sender;
