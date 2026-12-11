@@ -3,6 +3,7 @@ package com.kifaa.payment.web;
 import com.kifaa.identityaccess.security.CurrentUser;
 import com.kifaa.payment.domain.Payment;
 import com.kifaa.payment.provider.PaymentProviderAdapter.Outcome;
+import com.kifaa.payment.provider.ProviderRegistry;
 import com.kifaa.payment.repository.PaymentRepository;
 import com.kifaa.payment.service.PaymentService;
 import com.kifaa.shared.api.PageResponse;
@@ -39,6 +40,8 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(name = "Payments")
 public class PaymentController {
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(PaymentController.class);
+
     /** payerPhone : numéro Mobile Money qui paie (facultatif ; par défaut, le téléphone du compte). */
     public record DepositRequest(@Positive @Max(100_000_000_000L) long amount, @NotBlank String method,
                                  @Pattern(regexp = PHONE_REGEX, message = "invalid phone") String payerPhone) {
@@ -64,8 +67,11 @@ public class PaymentController {
     private final PaymentService service;
     private final PaymentRepository payments;
     private final TransactionService transactions;
+    private final ProviderRegistry providers;
 
-    public PaymentController(PaymentService service, PaymentRepository payments, TransactionService transactions) {
+    public PaymentController(PaymentService service, PaymentRepository payments, TransactionService transactions,
+                             ProviderRegistry providers) {
+        this.providers = providers;
         this.service = service;
         this.payments = payments;
         this.transactions = transactions;
@@ -119,14 +125,32 @@ public class PaymentController {
         service.simulate(CurrentUser.id(), reference, r.outcome());
     }
 
+    /**
+     * Vérification de l'adresse du webhook (navigateur, ou contrôle du prestataire à la création du webhook) :
+     * toujours 200, avec l'état du prestataire. Ne révèle rien d'autre ; les notifications arrivent uniquement en POST signé.
+     */
+    @GetMapping("/webhooks/{providerCode}")
+    public Map<String, String> webhookCheck(@PathVariable String providerCode) {
+        boolean active = providers.isActive(providerCode.toUpperCase(Locale.ROOT));
+        return Map.of("status", active ? "ready" : "inactive", "method", "POST");
+    }
+
     /** Point d'entrée des notifications prestataires (public ; la signature est vérifiée par l'adaptateur). */
     @PostMapping("/webhooks/{providerCode}")
-    public Map<String, String> webhook(@PathVariable String providerCode, @RequestBody String rawBody, HttpServletRequest req) {
+    public Map<String, String> webhook(@PathVariable String providerCode, @RequestBody(required = false) String rawBody,
+                                       HttpServletRequest req) {
+        String code = providerCode.toUpperCase(Locale.ROOT);
+        if (!providers.isActive(code)) {
+            // Prestataire pas encore activé (le secret de signature n'existe qu'après la création du webhook chez lui) :
+            // on accuse réception de son contrôle d'adresse, sans rien traiter.
+            log.info("[WEBHOOK] {} inactive: notification acknowledged and ignored", code);
+            return Map.of("status", "ignored");
+        }
         Map<String, String> headers = new HashMap<>();
         for (String name : Collections.list(req.getHeaderNames())) {
             headers.put(name.toLowerCase(Locale.ROOT), req.getHeader(name));
         }
-        service.handleWebhook(providerCode.toUpperCase(Locale.ROOT), headers, rawBody);
+        service.handleWebhook(code, headers, rawBody == null ? "" : rawBody);
         return Map.of("status", "received");
     }
 

@@ -40,6 +40,18 @@ class SasPayVerifyTest {
                 + "\"net_amount\":\"2412.50\",\"currency\":\"XAF\",\"status\":\"" + status + "\"}}";
     }
 
+    /** Événement de test du tableau de bord SasPay, signé, sans transaction : accepté, sans effet. */
+    @Test
+    void signedTestEventWithoutTransactionIsAccepted() {
+        String body = "{\"event\":\"webhook.test\",\"data\":{}}";
+        String ts = String.valueOf(Instant.parse("2026-12-10T10:00:00Z").getEpochSecond());
+        String sig = com.kifaa.shared.crypto.Hashing.hmacSha256Hex("whsec_x", ts + "." + body);
+        ProviderEvent ev = provider().verifyAndParse(java.util.Map.of(SasPayPaymentProvider.SIGNATURE_HEADER, sig,
+                SasPayPaymentProvider.TIMESTAMP_HEADER, ts), body);
+        assertThat(ev.outcome()).isEqualTo(Outcome.PENDING);
+        assertThat(ev.eventId()).startsWith("test-").endsWith(":webhook.test");
+    }
+
     @Test
     void successBecomesTheSameEventAsTheWebhook() {
         ProviderEvent ev = provider().fromVerify(Kind.COLLECTION, PAYIN_ID, payin("SUCCESS")).orElseThrow();

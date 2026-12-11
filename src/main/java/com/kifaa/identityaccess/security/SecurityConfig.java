@@ -56,6 +56,8 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.POST, "/api/v1/public/leads", "/api/v1/public/leads/unsubscribe", "/api/v1/public/leads/confirm").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/v1/public/support-chat", "/api/v1/public/support-chat/messages").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/v1/payments/webhooks/**").permitAll() // signature vérifiée dans le contrôleur
+                .requestMatchers(HttpMethod.HEAD, "/api/v1/payments/webhooks/*").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/v1/payments/webhooks/*").permitAll() // simple vérification de l'adresse
                 .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                 .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/prometheus").permitAll()
                 .requestMatchers("/api/v1/admin/**").authenticated()

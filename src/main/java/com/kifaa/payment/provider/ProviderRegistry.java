@@ -54,6 +54,11 @@ public class ProviderRegistry {
         return a;
     }
 
+    /** Prestataire branché et configuré (SasPay désactivé = false). */
+    public boolean isActive(String code) {
+        return code != null && byCode.containsKey(code);
+    }
+
     public List<String> availableMethods() {
         return byMethod.keySet().stream().sorted().toList();
     }
