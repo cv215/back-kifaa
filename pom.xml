@@ -23,6 +23,8 @@
         <springdoc.version>2.8.6</springdoc.version>
         <awssdk.version>2.31.30</awssdk.version>
         <testcontainers.version>1.20.6</testcontainers.version>
+        <!-- Flyway prévu par Spring Boot 3.5 (11.7) ne reconnaît MySQL que jusqu à 8.1 : avertissement au démarrage sur MySQL 8.4 (local et Aiven). 11.20 le prend en charge. -->
+        <flyway.version>11.20.3</flyway.version>
     </properties>
 
     <dependencyManagement>
