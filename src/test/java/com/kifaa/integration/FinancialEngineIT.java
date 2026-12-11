@@ -409,6 +409,25 @@ class FinancialEngineIT {
         var refused = transfers.preview(supplier, rc, 40_000);
         assertThat(refused.allowed()).isFalse();
         assertThat(refused.refusalReason()).as("motif générique : la condition sur SP n'est pas révélée").isEqualTo("INSUFFICIENT_BALANCE");
+        // Montant possible annoncé : accepté tel quel, un franc de plus est refusé ; le refus l'indique aussi.
+        long maxT = refused.maxAmount();
+        assertThat(maxT).isPositive();
+        assertThat(transfers.preview(supplier, rc, maxT).allowed()).isTrue();
+        assertThat(transfers.preview(supplier, rc, maxT + 1).allowed()).isFalse();
+        assertThatThrownBy(() -> transfers.execute(supplier, "tr-" + UUID.randomUUID(), rc, 40_000))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getDetails()).containsEntry("max", String.valueOf(maxT)));
+        // Idempotence : même clé, autre montant → refus explicite, aucune opération.
+        assertThatThrownBy(() -> transfers.execute(client, key, rc, 99_999))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo("IDEMPOTENCY_KEY_REUSED"));
+        assertThat(sd(client)).isEqualTo(195_000);
+
+        // Retrait : montant maximal annoncé = plus grand montant accepté par le moteur.
+        Long dest = sandboxDestination(supplier);
+        var q = payouts.quote(supplier, dest, 1_000_000);
+        assertThat(q.allowed()).isFalse();
+        assertThat(q.maxAmount()).isGreaterThanOrEqualTo(PayoutService.MIN_AMOUNT);
+        assertThat(payouts.quote(supplier, dest, q.maxAmount()).allowed()).isTrue();
+        assertThat(payouts.quote(supplier, dest, q.maxAmount() + 1).allowed()).isFalse();
         assertThat(ledger.globalImbalance()).isZero();
         assertThat(ledger.userBalance(client, AccountKind.USER_AVAILABLE)).isEqualTo(sd(client));
     }

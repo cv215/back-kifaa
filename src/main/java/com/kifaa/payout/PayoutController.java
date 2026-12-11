@@ -130,6 +130,7 @@ public class PayoutController {
         Long me = CurrentUser.id();
         var replay = service.findByIdempotency(me, key);
         if (replay.isPresent()) {
+            BusinessException.requireSameRequest(replay.get().getAmount() == r.amount());
             return view(replay.get()); // requête rejouée : pas de second retrait ni de second usage du code
         }
         service.verifyDirectCode(me, r.method(), r.account(), r.amount(), r.code());

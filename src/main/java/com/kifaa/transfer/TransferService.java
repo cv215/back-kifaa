@@ -28,7 +28,7 @@ public class TransferService {
     /** Aperçu client : jamais de SP. allowed=false et refusalReason renseigné si le solde ne permet pas le transfert. */
     public record Preview(String recipientCode, long amount, long senderFee, long recipientFee, long senderTotal,
                           long recipientNet, String category, int ruleVersion, String ratePercent, boolean allowed,
-                          String refusalReason) {
+                          String refusalReason, long maxAmount) {
     }
 
     private final TransferRepository transfers;
@@ -60,7 +60,8 @@ public class TransferService {
         var r = plan.result();
         return new Preview(recipient.getUserCode(), amount, r.fee(), 0, r.totalDebited(), amount, plan.senderType(),
                 plan.version().getVersion(), r.p().stripTrailingZeros().toPlainString(), !r.refused(),
-                r.refused() ? "INSUFFICIENT_BALANCE" : null); // motif générique : la condition SP n'est pas révélée
+                r.refused() ? "INSUFFICIENT_BALANCE" : null, // motif générique : la condition SP n'est pas révélée
+                engine.maxTransfer(sender));
     }
 
     /** Le PIN est vérifié par le contrôleur dans une transaction distincte avant cet appel. */
@@ -68,12 +69,25 @@ public class TransferService {
     public Transfer execute(Long senderId, String idempotencyKey, String recipientCode, long amount) {
         var existing = transfers.findBySenderUserIdAndIdempotencyKey(senderId, idempotencyKey);
         if (existing.isPresent()) {
+            BusinessException.requireSameRequest(existing.get().getAmount() == amount
+                    && users.findByUserCode(recipientCode.trim().toUpperCase())
+                            .map(u -> u.getId().equals(existing.get().getRecipientUserId())).orElse(false));
             return existing.get();
         }
         User sender = guard.requireEligible(senderId, false);
         User recipient = recipient(senderId, recipientCode);
         String reference = "TR-" + Hashing.alnumCode(12);
-        TransferPlan plan = engine.transfer(sender, recipient.getId(), reference, amount);
+        TransferPlan plan;
+        try {
+            plan = engine.transfer(sender, recipient.getId(), reference, amount);
+        } catch (BusinessException e) {
+            if (!"TRANSFER_INSUFFICIENT_BALANCE".equals(e.getCode())) {
+                throw e;
+            }
+            long max = engine.maxTransfer(sender); // montant possible, jamais le motif ni SP
+            throw max > 0 ? e.withDetail("max", String.valueOf(max))
+                    : BusinessException.unprocessable("TRANSFER_NOTHING_AVAILABLE", "Your balance does not allow any transfer for now");
+        }
         var r = plan.result();
         Transfer t = transfers.save(new Transfer(reference, idempotencyKey, senderId, recipient.getId(), amount, r.fee(), r.cp(),
                 plan.version().getId(), env.financial(), Instant.now(clock)));

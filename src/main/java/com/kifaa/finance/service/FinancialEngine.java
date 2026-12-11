@@ -158,6 +158,14 @@ public class FinancialEngine {
                 b.sd(), b.sp(), v);
     }
 
+    /** Plus grand retrait possible maintenant (mêmes formules que la réservation), sans verrou ; 0 si aucun. */
+    @Transactional(readOnly = true)
+    public long maxWithdrawal(Long userId, long min, java.util.function.LongUnaryOperator saspayFee) {
+        FinancialRuleVersion v = rules.requireActive();
+        Balances b = balances(userId);
+        return FinancialFormulas.maxWithdrawal(b.sd(), b.sp(), min, saspayFee, v.rounding());
+    }
+
     /**
      * Réserve un retrait (une seule opération cohérente) : vérifie les soldes sous verrou, refuse sans rien modifier
      * (scénario A ou SD négatif), sinon applique le scénario B ou C, crédite CP au solde administratif et met de côté MP
@@ -280,6 +288,14 @@ public class FinancialEngine {
         Balances r = balances(recipientId);
         return new TransferPlan(FinancialRuleService.senderType(sender),
                 FinancialFormulas.transfer(s.sd(), s.sp(), r.sd(), r.sp(), mt, p, v.rounding()), s.sd(), s.sp(), v);
+    }
+
+    /** Plus grand transfert possible maintenant pour cet expéditeur (frais compris), sans verrou ; 0 si aucun. */
+    @Transactional(readOnly = true)
+    public long maxTransfer(User sender) {
+        FinancialRuleVersion v = rules.requireActive();
+        Balances s = balances(sender.getId());
+        return FinancialFormulas.maxTransfer(s.sd(), s.sp(), FinancialRuleService.transferRate(v, sender), v.rounding());
     }
 
     /**

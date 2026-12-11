@@ -136,7 +136,7 @@ public class PayoutService {
      * estimée, MR, la retenue de 1 % de SD, le montant débité de SD, SD après et le motif d'un éventuel refus.
      */
     public record WithdrawalQuote(long amount, long saspayFee, long realAmount, long onePercent, long debited, long balanceAfter,
-                                  boolean allowed, String refusalReason) {
+                                  boolean allowed, String refusalReason, long maxAmount) {
     }
 
     @Transactional(readOnly = true)
@@ -149,7 +149,24 @@ public class PayoutService {
         WithdrawalPlan plan = engine.previewWithdrawal(userId, amount, saspayPayoutFee(method, amount));
         var r = plan.result();
         return new WithdrawalQuote(amount, plan.saspayFee(), r.mr(), r.onePercentOfSd(), r.refused() ? 0 : r.sdDebit(),
-                r.refused() ? plan.sdBefore() : r.sdAfter(), !r.refused(), r.refused() ? "INSUFFICIENT_BALANCE" : null);
+                r.refused() ? plan.sdBefore() : r.sdAfter(), !r.refused(), r.refused() ? "INSUFFICIENT_BALANCE" : null,
+                maxWithdrawal(userId, method));
+    }
+
+    /** Plus grand retrait possible maintenant par ce moyen (commission SASPAY comprise) ; 0 si aucun. */
+    private long maxWithdrawal(Long userId, String method) {
+        return engine.maxWithdrawal(userId, MIN_AMOUNT, mp -> saspayPayoutFee(method, mp));
+    }
+
+    /** Refus de retrait avec, pour l'utilisateur, le montant qu'il peut retirer (jamais le motif ni SP). */
+    private BusinessException withdrawalRefused(Long userId, String method) {
+        long max = maxWithdrawal(userId, method);
+        return max >= MIN_AMOUNT
+                ? BusinessException.unprocessable("WITHDRAWAL_IMPOSSIBLE",
+                        "Your available balance does not allow this withdrawal. Enter a lower amount.")
+                        .withDetail("max", String.valueOf(max))
+                : BusinessException.unprocessable("WITHDRAWAL_NOTHING_AVAILABLE",
+                        "Your available balance does not allow any withdrawal for now.");
     }
 
     /**
@@ -172,6 +189,8 @@ public class PayoutService {
     public Payout request(Long userId, String idempotencyKey, Long destinationId, long amount) {
         var existing = payouts.findByUserIdAndIdempotencyKey(userId, idempotencyKey);
         if (existing.isPresent()) {
+            BusinessException.requireSameRequest(existing.get().getAmount() == amount
+                    && destinationId.equals(existing.get().getDestinationId()));
             return existing.get(); // rejouer la requête ne crée pas un second retrait
         }
         requireMinimum(amount);
@@ -186,7 +205,12 @@ public class PayoutService {
         // MP est envoyé à SASPAY (commission déduite : le bénéficiaire reçoit MR = MP - commission SASPAY).
         Payout p = payouts.save(new Payout("PO-" + Hashing.alnumCode(12), idempotencyKey, userId, destinationId, amount, saspayFee,
                 env.financial(), now));
-        WithdrawalPlan plan = engine.reserveWithdrawal(userId, p.getReference(), amount, saspayFee);
+        WithdrawalPlan plan;
+        try {
+            plan = engine.reserveWithdrawal(userId, p.getReference(), amount, saspayFee);
+        } catch (BusinessException e) {
+            throw "WITHDRAWAL_IMPOSSIBLE".equals(e.getCode()) ? withdrawalRefused(userId, d.getMethod()) : e;
+        }
         p.applyEngine(plan.result().mr(), plan.result().sdDebit(), plan.result().cp(), plan.version().getId());
         PaymentProviderAdapter.InitResult init;
         try {
@@ -258,8 +282,7 @@ public class PayoutService {
         String clean = normalizeAccount(method, account);
         WithdrawalQuote q = quoteFor(userId, method, amount); // moyen couvert, règles actives, grille SASPAY
         if (!q.allowed()) {
-            throw BusinessException.unprocessable("WITHDRAWAL_IMPOSSIBLE",
-                    "Your available balance does not allow this withdrawal. Enter a lower amount.");
+            throw withdrawalRefused(userId, method);
         }
         String label = switch (method) { case "MTN_MOMO" -> "MTN Mobile Money"; case "ORANGE_MONEY" -> "Orange Money"; default -> "carte"; };
         String detail = "Retrait demandé : " + fcfa(amount) + " vers " + label + " " + maskAccount(clean)
@@ -294,6 +317,7 @@ public class PayoutService {
     public Payout requestDirect(Long userId, String idempotencyKey, String method, String account, long amount, String holderName) {
         var existing = payouts.findByUserIdAndIdempotencyKey(userId, idempotencyKey);
         if (existing.isPresent()) {
+            BusinessException.requireSameRequest(existing.get().getAmount() == amount);
             return existing.get();
         }
         String clean = normalizeAccount(method, account);

@@ -135,4 +135,52 @@ class FinancialFormulasTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(FinancialFormulas.isAllowedTransferRate(new BigDecimal("3.50"))).isTrue();
     }
+
+    // ---------------------------------------------------------------- montants maximaux annoncés à l'utilisateur
+
+    /** Commission de retrait réelle du compte : 3,2 % + 50, arrondie au franc supérieur. */
+    private static long payoutFee(long mp) {
+        return new BigDecimal(mp).multiply(new BigDecimal("0.032")).setScale(0, RoundingMode.CEILING).longValue() + 50;
+    }
+
+    private static boolean withdrawalAccepted(long sd, long sp, long mp) {
+        long mr = mp - payoutFee(mp);
+        return mr > 0 && !FinancialFormulas.withdrawal(sd, sp, mr, R).refused();
+    }
+
+    @Test
+    void maxWithdrawalIsTheLargestAcceptedAmount() {
+        long[][] cases = { {50_000, 50_000}, {50_000, 48_250}, {10_000, 9_000}, {2_500, 2_400}, {100_000, 60_000}, {3_000, 1_000} };
+        for (long[] c : cases) {
+            long sd = c[0], sp = c[1];
+            long brute = 0;
+            for (long mp = 2_000; mp <= sd * 2; mp++) {
+                if (withdrawalAccepted(sd, sp, mp)) {
+                    brute = mp;
+                }
+            }
+            long max = FinancialFormulas.maxWithdrawal(sd, sp, 2_000, FinancialFormulasTest::payoutFee, R);
+            assertThat(max).as("SD=%d SP=%d", sd, sp).isEqualTo(brute);
+            if (max > 0) {
+                assertThat(withdrawalAccepted(sd, sp, max)).isTrue();
+            }
+        }
+        assertThat(FinancialFormulas.maxWithdrawal(0, 0, 2_000, FinancialFormulasTest::payoutFee, R)).isZero();
+    }
+
+    @Test
+    void maxTransferIsTheLargestAcceptedAmount() {
+        BigDecimal p = new BigDecimal("5");
+        long[][] cases = { {50_000, 50_000}, {50_000, 30_000}, {1_000, 1_000}, {10, 10} };
+        for (long[] c : cases) {
+            long sd = c[0], sp = c[1];
+            long brute = 0;
+            for (long mt = 1; mt <= sd; mt++) {
+                if (!FinancialFormulas.transfer(sd, sp, 0, 0, mt, p, R).refused()) {
+                    brute = mt;
+                }
+            }
+            assertThat(FinancialFormulas.maxTransfer(sd, sp, p, R)).as("SD=%d SP=%d", sd, sp).isEqualTo(brute);
+        }
+    }
 }

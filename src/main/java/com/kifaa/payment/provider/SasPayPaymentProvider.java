@@ -234,7 +234,7 @@ public class SasPayPaymentProvider implements PaymentProviderAdapter {
         JsonNode data = root.get("data");
         String id = data == null ? null : text(data, "id");
         if ("webhook.test".equals(event) && id == null) {
-            // Événement de test déclenché depuis le tableau de bord : signature valide, aucune transaction derrière.
+            // Événement de test déclenché depuis le tableau de board : signature valide, aucune transaction derrière.
             String testId = "test-" + java.util.UUID.randomUUID();
             return new ProviderEvent(testId + ":" + event, testId, Outcome.PENDING, -1);
         }

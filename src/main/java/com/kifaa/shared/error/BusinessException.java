@@ -38,6 +38,16 @@ public class BusinessException extends RuntimeException {
     }
 
     /** Valeur transmise au client (ex. minutes de blocage) pour un message précis et traduit. */
+    /**
+     * Idempotence : une même clé rejouée doit décrire exactement la même opération. Sinon refus explicite (409),
+     * au lieu de renvoyer en silence une opération différente de celle demandée.
+     */
+    public static void requireSameRequest(boolean same) {
+        if (!same) {
+            throw conflict("IDEMPOTENCY_KEY_REUSED", "This Idempotency-Key was already used for a different request");
+        }
+    }
+
     public BusinessException withDetail(String key, String value) {
         if (details == null) {
             details = new LinkedHashMap<>();

@@ -105,6 +105,7 @@ public class PaymentService {
     public Initiated deposit(Long userId, String idempotencyKey, long amount, String method, String payerPhone) {
         var existing = payments.findByUserIdAndIdempotencyKey(userId, idempotencyKey);
         if (existing.isPresent()) {
+            BusinessException.requireSameRequest(existing.get().getTransactionId() == null && existing.get().getAmount() == amount);
             return new Initiated(existing.get(), null);
         }
         requireDepositMinimum(amount);
@@ -119,9 +120,10 @@ public class PaymentService {
     public Initiated payTransaction(Long userId, String idempotencyKey, Long txId, String method, String payerPhone) {
         var existing = payments.findByUserIdAndIdempotencyKey(userId, idempotencyKey);
         if (existing.isPresent()) {
+            BusinessException.requireSameRequest(txId.equals(existing.get().getTransactionId()));
             return new Initiated(existing.get(), null);
         }
-        Transaction tx = transactions.getAsParty(userId, txId, false);
+        Transaction tx = transactions.lockAsPartyForPayment(userId, txId);
         if (!tx.isClient(userId)) {
             throw BusinessException.forbidden("CLIENT_ONLY", "Only the client pays the transaction");
         }

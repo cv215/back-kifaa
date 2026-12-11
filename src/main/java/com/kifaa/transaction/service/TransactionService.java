@@ -584,6 +584,15 @@ public class TransactionService {
         return terms.findByTransactionIdAndVersionNo(tx.getId(), tx.getCurrentTermsVersion()).orElseThrow();
     }
 
+    /**
+     * Transaction verrouillée (écriture) pour lancer son paiement : deux demandes simultanées sont traitées l'une après
+     * l'autre, la seconde voit donc le paiement en cours de la première (pas de double débit du client).
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public Transaction lockAsPartyForPayment(Long userId, Long txId) {
+        return lockAsParty(userId, txId);
+    }
+
     // ---------- Interne ----------
 
     private Transaction lockAsParty(Long actorId, Long txId) {

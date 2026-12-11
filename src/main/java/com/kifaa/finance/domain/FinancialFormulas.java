@@ -108,6 +108,62 @@ public final class FinancialFormulas {
         return new WithdrawalResult(WithdrawalScenario.B_PARTIAL, mr, onePct, sdAfter, sd - sdAfter, spFormula, cp, spFormula - cp, null);
     }
 
+    /**
+     * Plus grand montant de retrait MP (au moins {@code min}) que {@link #withdrawal} accepte, la commission SASPAY
+     * dépendant de MP (MR = MP - commission). Mêmes formules que la réservation : le montant annoncé est toujours accepté.
+     * Renvoie 0 si aucun montant n'est possible.
+     */
+    public static long maxWithdrawal(long sd, long sp, long min, java.util.function.LongUnaryOperator saspayFee, RoundingMode mode) {
+        if (sd <= 0 || sp <= 0) {
+            return 0;
+        }
+        long hi = sp + sp / 5 + 10_000; // au-delà, MR dépasse forcément SP
+        // Cas général (scénario B : il reste un solde) : MR ≤ SP - 1 et SD - (MR + 1 % de SD) ≥ 0, croissant avec MP.
+        long partial = largest(min, hi, mp -> {
+            WithdrawalResult r = tryWithdrawal(sd, sp, mp, saspayFee, mode);
+            return r != null && !r.refused() && r.scenario() == WithdrawalScenario.B_PARTIAL;
+        });
+        // Retrait total (scénario C) : MR exactement égal à SP.
+        long total = largest(min, hi, mp -> {
+            WithdrawalResult r = tryWithdrawal(sd, sp, mp, saspayFee, mode);
+            return r != null && r.mr() <= sp;
+        });
+        WithdrawalResult t = total == 0 ? null : tryWithdrawal(sd, sp, total, saspayFee, mode);
+        long best = t != null && !t.refused() ? Math.max(partial, total) : partial;
+        WithdrawalResult check = best == 0 ? null : tryWithdrawal(sd, sp, best, saspayFee, mode);
+        return check != null && !check.refused() ? best : 0;
+    }
+
+    /** Plus grand montant de transfert MT que {@link #transfer} accepte (frais p × MT compris) ; 0 si aucun. */
+    public static long maxTransfer(long sdf, long spf, BigDecimal p, RoundingMode mode) {
+        if (sdf <= 0 || spf <= 1) {
+            return 0;
+        }
+        return largest(1, Math.min(sdf, spf), mt -> !transfer(sdf, spf, 0, 0, mt, p, mode).refused());
+    }
+
+    private static WithdrawalResult tryWithdrawal(long sd, long sp, long mp, java.util.function.LongUnaryOperator fee, RoundingMode mode) {
+        long f = fee.applyAsLong(mp);
+        long mr = mp - f;
+        return f < 0 || mr <= 0 ? null : withdrawal(sd, sp, mr, mode);
+    }
+
+    /** Plus grande valeur de [lo, hi] vérifiant {@code ok} (supposé vrai jusqu'à un seuil, puis faux) ; 0 si aucune. */
+    private static long largest(long lo, long hi, java.util.function.LongPredicate ok) {
+        if (lo > hi || !ok.test(lo)) {
+            return 0;
+        }
+        while (lo < hi) {
+            long mid = lo + (hi - lo + 1) / 2;
+            if (ok.test(mid)) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        return lo;
+    }
+
     // ------------------------------------------------------------------ transfert
 
     /**

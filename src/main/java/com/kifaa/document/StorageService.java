@@ -39,6 +39,10 @@ public class StorageService {
                 .region(Region.of(st.region()))
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(st.accessKey(), st.secretKey())))
                 .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
+                // Sommes de contrôle seulement quand l'opération l'exige : compatibilité avec les stockages S3 hors AWS
+                // (Cloudflare R2, Backblaze B2, MinIO), qui refusent parfois les en-têtes ajoutés par défaut depuis le SDK 2.30.
+                .requestChecksumCalculation(software.amazon.awssdk.core.checksums.RequestChecksumCalculation.WHEN_REQUIRED)
+                .responseChecksumValidation(software.amazon.awssdk.core.checksums.ResponseChecksumValidation.WHEN_REQUIRED)
                 .build();
     }
 
