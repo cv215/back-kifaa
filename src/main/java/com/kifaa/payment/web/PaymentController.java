@@ -47,8 +47,10 @@ public class PaymentController {
                                  @Pattern(regexp = PHONE_REGEX, message = "invalid phone") String payerPhone) {
     }
 
+    /** pin : PIN financier, exigé pour payer une transaction (le dépôt est la seule opération qui ne le demande pas). */
     public record PayTransactionRequest(@NotNull Long transactionId, @NotBlank String method,
-                                        @Pattern(regexp = PHONE_REGEX, message = "invalid phone") String payerPhone) {
+                                        @Pattern(regexp = PHONE_REGEX, message = "invalid phone") String payerPhone,
+                                        @NotBlank @Pattern(regexp = "^[0-9]{4,6}$") String pin) {
     }
 
     static final String PHONE_REGEX = "^\\+?[0-9]{8,15}$";
@@ -68,10 +70,12 @@ public class PaymentController {
     private final PaymentRepository payments;
     private final TransactionService transactions;
     private final ProviderRegistry providers;
+    private final com.kifaa.identityaccess.service.PinService pins;
 
     public PaymentController(PaymentService service, PaymentRepository payments, TransactionService transactions,
-                             ProviderRegistry providers) {
+                             ProviderRegistry providers, com.kifaa.identityaccess.service.PinService pins) {
         this.providers = providers;
+        this.pins = pins;
         this.service = service;
         this.payments = payments;
         this.transactions = transactions;
@@ -100,7 +104,9 @@ public class PaymentController {
     @PostMapping("/transaction")
     @ResponseStatus(HttpStatus.CREATED)
     public PaymentView payTransaction(@RequestHeader("Idempotency-Key") String key, @Valid @RequestBody PayTransactionRequest r) {
-        var init = service.payTransaction(CurrentUser.id(), checkKey(key), r.transactionId(), r.method(), r.payerPhone());
+        String idem = checkKey(key);
+        pins.verifyPin(CurrentUser.id(), r.pin());
+        var init = service.payTransaction(CurrentUser.id(), idem, r.transactionId(), r.method(), r.payerPhone());
         return view(init.payment(), init.instructions());
     }
 

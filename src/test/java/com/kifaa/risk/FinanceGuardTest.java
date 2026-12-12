@@ -3,15 +3,12 @@ package com.kifaa.risk;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.kifaa.identityaccess.domain.User;
 import com.kifaa.identityaccess.domain.UserProfile;
 import com.kifaa.identityaccess.repository.UserProfileRepository;
 import com.kifaa.identityaccess.repository.UserRepository;
-import com.kifaa.identityaccess.service.KycStatusPort;
 import com.kifaa.shared.config.KifaaProperties;
 import com.kifaa.shared.error.BusinessException;
 import java.time.Instant;
@@ -19,16 +16,15 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-/** Client particulier : la photo de profil suffit. Fournisseur et entreprise : dossier de vérification validé. */
+/** Client, fournisseur et entreprise : e-mail vérifié et photo de profil suffisent, sans dossier de documents. */
 class FinanceGuardTest {
 
     private static final Instant NOW = Instant.parse("2026-12-11T10:00:00Z");
 
     private final UserRepository users = mock(UserRepository.class);
-    private final KycStatusPort kyc = mock(KycStatusPort.class);
     private final KifaaProperties props = mock(KifaaProperties.class);
     private final UserProfileRepository profiles = mock(UserProfileRepository.class);
-    private final FinanceGuard guard = new FinanceGuard(users, kyc, props, profiles);
+    private final FinanceGuard guard = new FinanceGuard(users, props, profiles);
 
     @BeforeEach
     void kycRequired() {
@@ -51,36 +47,32 @@ class FinanceGuardTest {
     }
 
     @Test
-    void clientWithPhotoNeedsNoDocuments() {
-        user(User.AccountType.INDIVIDUAL);
-        photo(true);
-        assertThat(guard.requireEligible(1L, false)).isNotNull();
-        verify(kyc, never()).isVerified(1L);
+    void everyProfileWithPhotoActsWithoutVerifiedDocuments() {
+        for (User.AccountType type : new User.AccountType[] {User.AccountType.INDIVIDUAL, User.AccountType.BUSINESS}) {
+            user(type);
+            photo(true);
+            assertThat(guard.requireEligible(1L, false)).isNotNull();   // client ou entreprise
+            assertThat(guard.requireEligible(1L, true)).isNotNull();    // fournisseur
+        }
     }
 
     @Test
-    void clientWithoutPhotoIsAskedForIt() {
-        user(User.AccountType.INDIVIDUAL);
-        photo(false);
+    void withoutPhotoEveryProfileIsAskedForIt() {
+        for (User.AccountType type : new User.AccountType[] {User.AccountType.INDIVIDUAL, User.AccountType.BUSINESS}) {
+            user(type);
+            photo(false);
+            for (boolean asSupplier : new boolean[] {false, true}) {
+                assertThatThrownBy(() -> guard.requireEligible(1L, asSupplier))
+                        .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo("PROFILE_PHOTO_REQUIRED"));
+            }
+        }
+    }
+
+    @Test
+    void emailMustStillBeVerified() {
+        user(User.AccountType.INDIVIDUAL).setEmailVerified(false);
+        photo(true);
         assertThatThrownBy(() -> guard.requireEligible(1L, false))
-                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo("PROFILE_PHOTO_REQUIRED"));
-    }
-
-    @Test
-    void supplierStillNeedsVerifiedDocuments() {
-        user(User.AccountType.INDIVIDUAL);
-        photo(true);
-        when(kyc.isVerifiedAsSupplier(1L)).thenReturn(false);
-        assertThatThrownBy(() -> guard.requireEligible(1L, true))
-                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo("SUPPLIER_KYC_REQUIRED"));
-    }
-
-    @Test
-    void businessAccountStillNeedsVerifiedDocuments() {
-        user(User.AccountType.BUSINESS);
-        photo(true);
-        when(kyc.isVerified(1L)).thenReturn(false);
-        assertThatThrownBy(() -> guard.requireEligible(1L, false))
-                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo("KYC_REQUIRED"));
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo("CONTACT_NOT_VERIFIED"));
     }
 }

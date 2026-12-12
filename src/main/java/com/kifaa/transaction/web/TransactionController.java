@@ -76,6 +76,10 @@ public class TransactionController {
     public record CodeRequest(@NotBlank @Pattern(regexp = "^[0-9]{6}$") String code) {
     }
 
+    /** Confirmation de réception : elle déclenche la libération des fonds, donc le PIN financier est exigé. */
+    public record PinRequest(@NotBlank @Pattern(regexp = "^[0-9]{4,6}$") String pin) {
+    }
+
     public record TermsView(int versionNo, long amount, String description, String deliveryMode, int shippingDelayDays,
                             String proposedByUserCode, Instant clientAcceptedAt, Instant supplierAcceptedAt,
                             String commissionCategory, int commissionRuleVersion, BigDecimal commissionRate,
@@ -116,11 +120,14 @@ public class TransactionController {
     private final UserRepository users;
     private final UserProfileRepository profiles;
     private final com.kifaa.delivery.DeliveryProofRepository proofRepo;
+    private final com.kifaa.identityaccess.service.PinService pins;
 
     public TransactionController(TransactionService service, TransactionTermsVersionRepository terms,
                                  TransactionStatusHistoryRepository history, DeliveryEventRepository deliveryEvents,
                                  DisputeRepository disputes, UserRepository users, UserProfileRepository profiles,
-                                 com.kifaa.delivery.DeliveryProofRepository proofRepo) {
+                                 com.kifaa.delivery.DeliveryProofRepository proofRepo,
+                                 com.kifaa.identityaccess.service.PinService pins) {
+        this.pins = pins;
         this.service = service;
         this.terms = terms;
         this.history = history;
@@ -195,8 +202,9 @@ public class TransactionController {
     }
 
     @PostMapping("/{id}/receive")
-    public TxDetail receive(@PathVariable Long id) {
+    public TxDetail receive(@PathVariable Long id, @Valid @RequestBody PinRequest r) {
         Long me = CurrentUser.id();
+        pins.verifyPin(me, r.pin());
         return detail(service.confirmReceipt(me, id), me);
     }
 

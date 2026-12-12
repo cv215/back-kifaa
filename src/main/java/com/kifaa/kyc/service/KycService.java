@@ -47,10 +47,13 @@ public class KycService implements KycStatusPort {
     private final AuditService audit;
     private final KifaaProperties props;
     private final Clock clock;
+    private final com.kifaa.notification.UserNotifier notifier;
 
     public KycService(IdentityVerificationRepository verifications, IdentityDocumentRepository documents,
                       BusinessProfileRepository businessProfiles, UserRepository users, UserProfileRepository profiles,
-                      StorageService storage, AuditService audit, KifaaProperties props, Clock clock) {
+                      StorageService storage, AuditService audit, KifaaProperties props, Clock clock,
+                      com.kifaa.notification.UserNotifier notifier) {
+        this.notifier = notifier;
         this.verifications = verifications;
         this.documents = documents;
         this.businessProfiles = businessProfiles;
@@ -254,7 +257,44 @@ public class KycService implements KycStatusPort {
             throw BusinessException.conflict("KYC_NOT_PENDING", e.getMessage());
         }
         audit.log(reviewerId, approve ? "KYC_APPROVED" : "KYC_REJECTED", "IdentityVerification", v.getId(), reason);
+        notifyDecision(v.getUserId(), v.getProfileType(), approve, reason);
         return v;
+    }
+
+    /** Avis à l'utilisateur (e-mail + notification push), envoyé seulement une fois la décision enregistrée. */
+    private void notifyDecision(Long userId, IdentityVerification.ProfileType type, boolean approved, String reason) {
+        String what = switch (type) {
+            case BUSINESS -> "Les documents de votre entreprise";
+            case SUPPLIER -> "Vos documents de fournisseur";
+            case CLIENT -> "Vos documents";
+        };
+        String whatEn = switch (type) {
+            case BUSINESS -> "Your business documents";
+            case SUPPLIER -> "Your supplier documents";
+            case CLIENT -> "Your documents";
+        };
+        String subject = approved ? "Documents validés / Documents approved" : "Documents refusés / Documents rejected";
+        String body = approved
+                ? what + " ont été vérifiés et validés par notre équipe."
+                        + (type == IdentityVerification.ProfileType.BUSINESS ? " Vos clients voient désormais le badge « Entreprise vérifiée »." : "")
+                        + "\n\n" + whatEn + " have been verified and approved by our team."
+                        + (type == IdentityVerification.ProfileType.BUSINESS ? " Your clients now see the “Verified business” badge." : "")
+                : what + " n'ont pas été validés. Motif : " + reason.trim()
+                        + "\nVous pouvez soumettre un nouveau dossier depuis la page Vérification."
+                        + "\n\n" + whatEn + " were not approved. Reason: " + reason.trim()
+                        + "\nYou can submit a new file from the Verification page.";
+        Runnable send = () -> notifier.notifyAt("/app/verification", userId, subject, body);
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            send.run();
+                        }
+                    });
+        } else {
+            send.run();
+        }
     }
 
     /** Lecture d'une pièce : propriétaire ou agent habilité. Chaque accès est journalisé. */
