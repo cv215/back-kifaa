@@ -60,6 +60,10 @@ public class TransactionController {
                                 @Min(0) @Max(365) int shippingDelayDays) {
     }
 
+    public record FeePreviewRequest(@NotNull PartyRole myRole, @NotBlank @Size(max = 20) String counterpartyCode,
+                                    @NotNull Transaction.Type type, @Positive @Max(100_000_000_000L) long amount) {
+    }
+
     public record TermsRequest(@Positive @Max(100_000_000_000L) long amount, @NotBlank @Size(max = 2000) String description,
                                @NotNull DeliveryMode deliveryMode, @Min(0) @Max(365) int shippingDelayDays) {
     }
@@ -148,6 +152,27 @@ public class TransactionController {
     public TxDetail detail(@PathVariable Long id) {
         var me = CurrentUser.get();
         return detail(service.getAsParty(me.id(), id, me.hasPermission("TX_READ_ALL")), me.id());
+    }
+
+    /** Frais exacts pour ces deux parties (tarif « documents non validés » compris), avant la création. */
+    @PostMapping("/fee-preview")
+    public java.util.Map<String, Object> feePreview(@Valid @RequestBody FeePreviewRequest r) {
+        var p = service.previewFees(CurrentUser.id(), r.myRole(), r.counterpartyCode(), r.type(), r.amount());
+        var q = p.quote();
+        var res = q.result();
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("category", q.rule().getCategory());
+        m.put("ruleVersion", q.rule().getRuleVersion());
+        m.put("ratePercent", q.rule().getRatePercent());
+        m.put("amount", res.baseAmount());
+        m.put("commissionTotal", res.total());
+        m.put("payerFee", res.payerPart());
+        m.put("payeeFee", res.payeePart());
+        m.put("payerTotal", res.payerTotal());
+        m.put("payeeNet", res.payeeNet());
+        m.put("clientUnverified", p.clientUnverified());
+        m.put("supplierUnverified", p.supplierUnverified());
+        return m;
     }
 
     @PostMapping

@@ -18,6 +18,7 @@ import com.kifaa.identityaccess.repository.UserRepository;
 import com.kifaa.kyc.service.KycService.FileContent;
 import com.kifaa.notification.UserNotifier;
 import com.kifaa.risk.FinanceGuard;
+import com.kifaa.risk.UnverifiedPricing;
 import com.kifaa.shared.audit.AuditService;
 import com.kifaa.shared.config.AppEnvironment;
 import com.kifaa.shared.config.KifaaProperties;
@@ -78,6 +79,7 @@ public class TransactionService {
     private final AppEnvironment env;
     private final KifaaProperties props;
     private final Clock clock;
+    private final UnverifiedPricing pricing;
 
     public TransactionService(TransactionRepository transactions, TransactionTermsVersionRepository terms,
                               TransactionStatusHistoryRepository history, DeliveryEventRepository deliveryEvents,
@@ -85,7 +87,7 @@ public class TransactionService {
                               DisputeRepository disputes, UserRepository users,
                               CommissionService commissions, FundsControlService funds, FinanceGuard guard,
                               UserNotifier notifier, AuditService audit, AppEnvironment env, KifaaProperties props,
-                              Clock clock) {
+                              Clock clock, UnverifiedPricing pricing) {
         this.transactions = transactions;
         this.terms = terms;
         this.history = history;
@@ -103,6 +105,39 @@ public class TransactionService {
         this.env = env;
         this.props = props;
         this.clock = clock;
+        this.pricing = pricing;
+    }
+
+    /** Frais d'une transaction pour ces deux parties, avec le tarif « documents non validés » de chacune. */
+    private Quote quoteFor(String category, long amount, Long clientId, Long supplierId) {
+        return commissions.quote(category, amount, pricing.rateFor(clientId).orElse(null),
+                pricing.rateFor(supplierId).orElse(null));
+    }
+
+    public record FeePreview(Quote quote, boolean clientUnverified, boolean supplierUnverified) {
+    }
+
+    /** Aperçu exact des frais avant la création (mêmes calculs que {@link #create}). */
+    @Transactional(readOnly = true)
+    public FeePreview previewFees(Long actorId, PartyRole role, String counterpartyCode, Transaction.Type type, long amount) {
+        if (amount <= 0) {
+            throw BusinessException.badRequest("INVALID_AMOUNT", "Amount must be positive");
+        }
+        User counterparty = counterparty(actorId, counterpartyCode);
+        Long clientId = role == PartyRole.CLIENT ? actorId : counterparty.getId();
+        Long supplierId = role == PartyRole.SUPPLIER ? actorId : counterparty.getId();
+        return new FeePreview(quoteFor(categoryFor(type, role), amount, clientId, supplierId),
+                pricing.rateFor(clientId).isPresent(), pricing.rateFor(supplierId).isPresent());
+    }
+
+    private User counterparty(Long actorId, String counterpartyCode) {
+        User counterparty = users.findByUserCode(counterpartyCode.trim().toUpperCase())
+                .filter(u -> u.getStatus() == User.Status.ACTIVE && u.getAccountType() != User.AccountType.STAFF)
+                .orElseThrow(() -> BusinessException.notFound("COUNTERPARTY_NOT_FOUND", "No active user with this ID"));
+        if (counterparty.getId().equals(actorId)) {
+            throw BusinessException.badRequest("COUNTERPARTY_IS_SELF", "You cannot transact with yourself");
+        }
+        return counterparty;
     }
 
     // ---------- Création et négociation ----------
@@ -111,16 +146,11 @@ public class TransactionService {
     public Transaction create(Long actorId, PartyRole role, String counterpartyCode, Transaction.Type type, TermsInput input) {
         validateTerms(input);
         guard.requireEligible(actorId, role == PartyRole.SUPPLIER);
-        User counterparty = users.findByUserCode(counterpartyCode.trim().toUpperCase())
-                .filter(u -> u.getStatus() == User.Status.ACTIVE && u.getAccountType() != User.AccountType.STAFF)
-                .orElseThrow(() -> BusinessException.notFound("COUNTERPARTY_NOT_FOUND", "No active user with this ID"));
-        if (counterparty.getId().equals(actorId)) {
-            throw BusinessException.badRequest("COUNTERPARTY_IS_SELF", "You cannot transact with yourself");
-        }
+        User counterparty = counterparty(actorId, counterpartyCode);
         Long clientId = role == PartyRole.CLIENT ? actorId : counterparty.getId();
         Long supplierId = role == PartyRole.SUPPLIER ? actorId : counterparty.getId();
         String category = categoryFor(type, role);
-        Quote quote = commissions.quote(category, input.amount());
+        Quote quote = quoteFor(category, input.amount(), clientId, supplierId);
 
         Instant now = Instant.now(clock);
         Transaction tx = transactions.save(new Transaction(newReference(now), type, clientId, supplierId, actorId,
@@ -144,7 +174,7 @@ public class TransactionService {
             throw BusinessException.conflict("TERMS_LOCKED", "Terms can no longer be modified");
         }
         TransactionTermsVersion previous = currentTerms(tx);
-        Quote quote = commissions.quote(previous.getCommissionCategory(), input.amount());
+        Quote quote = quoteFor(previous.getCommissionCategory(), input.amount(), tx.getClientUserId(), tx.getSupplierUserId());
         Instant now = Instant.now(clock);
         int next = tx.getCurrentTermsVersion() + 1;
         TransactionTermsVersion v = terms.save(buildTerms(tx.getId(), next, input, actorId, quote, now));

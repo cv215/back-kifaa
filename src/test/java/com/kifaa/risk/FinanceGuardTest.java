@@ -28,7 +28,7 @@ class FinanceGuardTest {
 
     @BeforeEach
     void kycRequired() {
-        when(props.risk()).thenReturn(new KifaaProperties.Risk(true));
+        when(props.risk()).thenReturn(new KifaaProperties.Risk(true, null));
     }
 
     private User user(User.AccountType type) {

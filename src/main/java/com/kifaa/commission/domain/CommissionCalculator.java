@@ -48,6 +48,25 @@ public final class CommissionCalculator {
                 baseAmount + payerFcfa, baseAmount - payeeFcfa);
     }
 
+    /**
+     * Part minimale imposée à une partie dont les documents ne sont pas validés : sa part devient au moins
+     * {@code rate} % du montant (arrondi selon la règle, à défaut vers le bas). Un taux null laisse la part inchangée.
+     */
+    public static CommissionResult withMinimumRates(CommissionResult r, BigDecimal payerRate, BigDecimal payeeRate,
+                                                    RoundingMode mode) {
+        RoundingMode m = mode == null ? RoundingMode.DOWN : mode;
+        long payer = payerRate == null ? r.payerPart() : Math.max(r.payerPart(), percent(r.baseAmount(), payerRate, m));
+        long payee = payeeRate == null ? r.payeePart() : Math.max(r.payeePart(), percent(r.baseAmount(), payeeRate, m));
+        if (payee > r.baseAmount()) {
+            throw new CommissionException("COMMISSION_INCONSISTENT", "Inconsistent commission split");
+        }
+        return new CommissionResult(r.baseAmount(), payer + payee, payer, payee, r.baseAmount() + payer, r.baseAmount() - payee);
+    }
+
+    private static long percent(long base, BigDecimal rate, RoundingMode mode) {
+        return BigDecimal.valueOf(base).multiply(rate).divide(HUNDRED, 0, mode).longValueExact();
+    }
+
     private static long toFcfa(BigDecimal value, RoundingMode mode) {
         BigDecimal stripped = value.stripTrailingZeros();
         if (stripped.scale() <= 0) {

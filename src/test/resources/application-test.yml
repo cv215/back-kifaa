@@ -19,6 +19,9 @@ kifaa:
     release-job-cron: "-"
   risk:
     require-kyc-for-finance: false
+    # Tarif « documents non validés » désactivé ici : les tests existants vérifient les tarifs normaux
+    # (le tarif à 5 % est couvert par UnverifiedPricingTest et UnverifiedTransferRateTest).
+    unverified-rate-percent: 0
   payments:
     sandbox-enabled: true
     sandbox-webhook-secret: test-only-sandbox-secret-0123456789abcdef

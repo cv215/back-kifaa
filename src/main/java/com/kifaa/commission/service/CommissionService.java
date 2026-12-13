@@ -63,6 +63,20 @@ public class CommissionService implements ConfigChangeHandler {
         return new Quote(rule, CommissionCalculator.calculate(amount, rule.snapshot()));
     }
 
+    /**
+     * Comme {@link #quote(String, long)}, avec le tarif « documents non validés » : la part du client (payeur) ou du
+     * fournisseur (bénéficiaire) est portée au taux minimal donné ; null = part normale.
+     */
+    @Transactional(readOnly = true)
+    public Quote quote(String category, long amount, BigDecimal clientMinRate, BigDecimal supplierMinRate) {
+        Quote q = quote(category, amount);
+        if (clientMinRate == null && supplierMinRate == null) {
+            return q;
+        }
+        return new Quote(q.rule(), CommissionCalculator.withMinimumRates(q.result(), clientMinRate, supplierMinRate,
+                q.rule().snapshot().roundingMode()));
+    }
+
     @Transactional
     public CommissionCalculation record(Quote q, String subjectType, String subjectRef) {
         return calculations.save(new CommissionCalculation(q.rule(), q.result(), subjectType, subjectRef, Instant.now(clock)));

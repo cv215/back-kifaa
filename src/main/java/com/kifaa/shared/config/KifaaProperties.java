@@ -20,7 +20,12 @@ public record KifaaProperties(Security security, Bootstrap bootstrap, Transactio
     public record Transaction(int securityWindowHours, String releaseJobCron) {
     }
 
-    public record Risk(boolean requireKycForFinance) {
+    /**
+     * @param unverifiedRatePercent taux appliqué tant que les documents de l'utilisateur ne sont pas validés
+     *                              (transfert, et sa part de commission sur un achat ou une vente) ; null ou 0 = désactivé.
+     *                              Le dépôt reste gratuit.
+     */
+    public record Risk(boolean requireKycForFinance, java.math.BigDecimal unverifiedRatePercent) {
     }
 
     public record Payments(boolean sandboxEnabled, String sandboxWebhookSecret, SasPay saspay) {

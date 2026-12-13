@@ -59,12 +59,24 @@ public class FinancialEngine {
     private final FinancialRuleService rules;
     private final JdbcTemplate jdbc;
     private final AppEnvironment env;
+    private final com.kifaa.risk.UnverifiedPricing pricing;
 
-    public FinancialEngine(LedgerService ledger, FinancialRuleService rules, JdbcTemplate jdbc, AppEnvironment env) {
+    public FinancialEngine(LedgerService ledger, FinancialRuleService rules, JdbcTemplate jdbc, AppEnvironment env,
+                           com.kifaa.risk.UnverifiedPricing pricing) {
         this.ledger = ledger;
         this.rules = rules;
         this.jdbc = jdbc;
         this.env = env;
+        this.pricing = pricing;
+    }
+
+    /**
+     * Taux p de l'expéditeur : celui de la version active selon son profil, ou le tarif « documents non validés »
+     * (5 %) tant que ses documents ne sont pas validés.
+     */
+    BigDecimal transferRate(FinancialRuleVersion v, User sender) {
+        BigDecimal normal = FinancialRuleService.transferRate(v, sender);
+        return pricing.rateFor(sender.getId()).filter(FinancialFormulas::isAllowedTransferRate).orElse(normal);
     }
 
     // ================================================================== lecture
@@ -283,7 +295,7 @@ public class FinancialEngine {
     @Transactional(readOnly = true)
     public TransferPlan previewTransfer(User sender, Long recipientId, long mt) {
         FinancialRuleVersion v = rules.requireActive();
-        BigDecimal p = FinancialRuleService.transferRate(v, sender);
+        BigDecimal p = transferRate(v, sender);
         Balances s = balances(sender.getId());
         Balances r = balances(recipientId);
         return new TransferPlan(FinancialRuleService.senderType(sender),
@@ -295,7 +307,7 @@ public class FinancialEngine {
     public long maxTransfer(User sender) {
         FinancialRuleVersion v = rules.requireActive();
         Balances s = balances(sender.getId());
-        return FinancialFormulas.maxTransfer(s.sd(), s.sp(), FinancialRuleService.transferRate(v, sender), v.rounding());
+        return FinancialFormulas.maxTransfer(s.sd(), s.sp(), transferRate(v, sender), v.rounding());
     }
 
     /**
@@ -305,7 +317,7 @@ public class FinancialEngine {
     @Transactional(propagation = Propagation.MANDATORY)
     public TransferPlan transfer(User sender, Long recipientId, String reference, long mt) {
         FinancialRuleVersion v = rules.requireActive();
-        BigDecimal p = FinancialRuleService.transferRate(v, sender);
+        BigDecimal p = transferRate(v, sender);
         Long senderId = sender.getId();
         // Verrous dans l'ordre des identifiants : pas d'interblocage entre deux transferts croisés.
         long uncS;

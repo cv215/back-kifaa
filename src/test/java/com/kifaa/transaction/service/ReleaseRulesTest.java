@@ -45,7 +45,8 @@ class ReleaseRulesTest {
                 mock(HandoverOtpRepository.class), mock(com.kifaa.delivery.DeliveryProofRepository.class),
                 mock(com.kifaa.document.StorageService.class), disputes, mock(UserRepository.class), mock(CommissionService.class),
                 funds, mock(FinanceGuard.class), mock(UserNotifier.class), mock(AuditService.class),
-                mock(AppEnvironment.class), props, Clock.fixed(now, ZoneOffset.UTC));
+                mock(AppEnvironment.class), props, Clock.fixed(now, ZoneOffset.UTC),
+                mock(com.kifaa.risk.UnverifiedPricing.class));
     }
 
     private Transaction receivedTx(Instant receivedAt) {

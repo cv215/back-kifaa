@@ -154,6 +154,8 @@ kifaa:
     release-job-cron: ${KIFAA_RELEASE_JOB_CRON:0 * * * * *}
   risk:
     require-kyc-for-finance: ${KIFAA_REQUIRE_KYC_FOR_FINANCE:true}
+    # Tant que les documents ne sont pas validés : 5 % sur les transferts et sur sa part d'un achat (dépôt gratuit).
+    unverified-rate-percent: ${KIFAA_UNVERIFIED_RATE_PERCENT:5}
   payments:
     # SANDBOX = simulation technique. Interdit en profil prod (voir SandboxGuard).
     sandbox-enabled: ${KIFAA_PAYMENT_SANDBOX_ENABLED:false}
