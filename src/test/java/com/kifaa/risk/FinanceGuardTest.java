@@ -69,6 +69,23 @@ class FinanceGuardTest {
     }
 
     @Test
+    void depositNeedsNeitherDocumentsNorPhoto() {
+        for (User.AccountType type : new User.AccountType[] {User.AccountType.INDIVIDUAL, User.AccountType.BUSINESS}) {
+            user(type);
+            photo(false);
+            assertThat(guard.requireEligibleForDeposit(1L)).isNotNull();
+        }
+    }
+
+    @Test
+    void depositStillNeedsVerifiedEmail() {
+        user(User.AccountType.INDIVIDUAL).setEmailVerified(false);
+        photo(false);
+        assertThatThrownBy(() -> guard.requireEligibleForDeposit(1L))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo("CONTACT_NOT_VERIFIED"));
+    }
+
+    @Test
     void emailMustStillBeVerified() {
         user(User.AccountType.INDIVIDUAL).setEmailVerified(false);
         photo(true);

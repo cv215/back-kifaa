@@ -27,6 +27,26 @@ public class FinanceGuard {
     }
 
     public User requireEligible(Long userId, boolean asSupplier) {
+        User u = requireActiveCustomer(userId);
+        // Plus aucun dossier de documents exigé (décision du 12/12/2026) : client, fournisseur et entreprise
+        // effectuent toutes les opérations dès que leur e-mail est vérifié et leur photo de profil ajoutée.
+        // La photo permet à l'autre partie de vérifier à qui elle a affaire avant de payer ou de livrer.
+        if (props.risk().requireKycForFinance()
+                && profiles.findByUserId(userId).map(UserProfile::getAvatarKey).isEmpty()) {
+            throw BusinessException.forbidden("PROFILE_PHOTO_REQUIRED", "A profile photo is required for this operation");
+        }
+        return u;
+    }
+
+    /**
+     * Dépôt sur son propre solde (décision du 13/12/2026) : ni documents ni photo de profil exigés ;
+     * seuls un compte actif (hors personnel) et une adresse e-mail vérifiée sont nécessaires.
+     */
+    public User requireEligibleForDeposit(Long userId) {
+        return requireActiveCustomer(userId);
+    }
+
+    private User requireActiveCustomer(Long userId) {
         User u = users.findById(userId).orElseThrow();
         if (u.getStatus() != User.Status.ACTIVE) {
             throw BusinessException.forbidden("ACCOUNT_SUSPENDED", "Account is not active");
@@ -36,13 +56,6 @@ public class FinanceGuard {
         }
         if (!u.isEmailVerified()) {   // le numéro de téléphone n'est plus vérifié (décision du 10/12/2026)
             throw BusinessException.forbidden("CONTACT_NOT_VERIFIED", "Email must be verified first");
-        }
-        // Plus aucun dossier de documents exigé (décision du 12/12/2026) : client, fournisseur et entreprise
-        // effectuent toutes les opérations dès que leur e-mail est vérifié et leur photo de profil ajoutée.
-        // La photo permet à l'autre partie de vérifier à qui elle a affaire avant de payer ou de livrer.
-        if (props.risk().requireKycForFinance()
-                && profiles.findByUserId(userId).map(UserProfile::getAvatarKey).isEmpty()) {
-            throw BusinessException.forbidden("PROFILE_PHOTO_REQUIRED", "A profile photo is required for this operation");
         }
         return u;
     }

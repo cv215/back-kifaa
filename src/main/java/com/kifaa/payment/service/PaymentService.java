@@ -109,7 +109,7 @@ public class PaymentService {
             return new Initiated(existing.get(), null);
         }
         requireDepositMinimum(amount);
-        User u = guard.requireEligible(userId, false);
+        User u = guard.requireEligibleForDeposit(userId);   // dépôt : ni documents ni photo exigés
         PaymentProviderAdapter provider = providers.forMethod(method);
         rules.requireActive();
         return start(u, idempotencyKey, Payment.Purpose.DEPOSIT, null, provider, method, amount, 0, 0, payerPhone);
