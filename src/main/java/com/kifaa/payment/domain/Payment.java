@@ -62,6 +62,9 @@ public class Payment {
     @Column(nullable = false)
     private String status;
 
+    @Column(name = "failure_reason", length = 300)
+    private String failureReason;
+
     @Column(nullable = false, updatable = false)
     private String environment;
 
@@ -122,6 +125,15 @@ public class Payment {
         this.providerReference = ref;
         this.checkoutUrl = checkoutUrl;
         this.updatedAt = now;
+    }
+
+    public String getFailureReason() {
+        return failureReason;
+    }
+
+    public void setFailureReason(String reason) {
+        this.failureReason = reason == null || reason.isBlank() ? null
+                : (reason.length() > 300 ? reason.substring(0, 300) : reason);
     }
 
     /** Lien de paiement, seulement tant que le paiement attend le client. */

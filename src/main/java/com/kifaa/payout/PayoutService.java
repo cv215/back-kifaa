@@ -382,10 +382,12 @@ public class PayoutService {
                 engine.reverseLegacyWithdrawal(p.getId());
             }
             p.setStatus(Payout.Status.FAILED, now);
+            p.setFailureReason(providers.forCode(providerCode).failureReason(p.getProviderReference()).orElse(null));
             notifier.notify(p.getUserId(), "Retrait échoué / Payout failed",
-                    p.getReference() + " : le montant débité a été recrédité sur votre solde disponible.");
+                    p.getReference() + (p.getFailureReason() == null ? "" : " : motif / reason : " + p.getFailureReason())
+                            + ". Le montant débité a été recrédité sur votre solde disponible.");
         }
-        audit.log(null, "PAYOUT_" + p.getStatus(), "Payout", p.getId(), null);
+        audit.log(null, "PAYOUT_" + p.getStatus(), "Payout", p.getId(), p.getFailureReason());
         return true;
     }
 

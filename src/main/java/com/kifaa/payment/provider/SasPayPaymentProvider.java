@@ -326,6 +326,48 @@ public class SasPayPaymentProvider implements PaymentProviderAdapter {
         }
     }
 
+    /**
+     * GET /transactions/{id}/ : motif de l'échec (attempts[].error_message, à défaut status_logs[].reason), le plus récent
+     * d'abord. Ne lève jamais d'exception : un motif manquant ne doit pas empêcher d'enregistrer l'échec.
+     */
+    @Override
+    public java.util.Optional<String> failureReason(String providerReference) {
+        if (!enabled() || providerReference == null || !providerReference.matches("^[A-Za-z0-9-]{8,64}$")) {
+            return java.util.Optional.empty();
+        }
+        try {
+            String raw = http.get().uri("/transactions/" + providerReference + "/").retrieve().body(String.class);
+            java.util.Optional<String> reason = reasonFrom(raw);
+            log.info("SasPay transaction {} failed: {}", providerReference, reason.map(SasPayPaymentProvider::forLog).orElse("(no reason given)"));
+            return reason;
+        } catch (Exception e) {
+            log.warn("SasPay failure reason for {} unavailable: {}", providerReference, e.toString());
+            return java.util.Optional.empty();
+        }
+    }
+
+    java.util.Optional<String> reasonFrom(String raw) {
+        try {
+            JsonNode root = mapper.readTree(raw);
+            JsonNode data = root.has("data") && root.get("data").isObject() ? root.get("data") : root;
+            for (String[] path : new String[][]{{"attempts", "error_message"}, {"status_logs", "reason"}}) {
+                JsonNode arr = data.get(path[0]);
+                if (arr != null && arr.isArray()) {
+                    for (int i = arr.size() - 1; i >= 0; i--) {
+                        String t = text(arr.get(i), path[1]);
+                        if (t != null && !t.isBlank()) {
+                            return java.util.Optional.of(t.trim());
+                        }
+                    }
+                }
+            }
+            String direct = text(data, "error_message");
+            return direct == null || direct.isBlank() ? java.util.Optional.empty() : java.util.Optional.of(direct.trim());
+        } catch (Exception e) {
+            return java.util.Optional.empty();
+        }
+    }
+
     // ---------- Outils ----------
 
     /** Réponse d'erreur pour les journaux : tronquée, numéros (téléphone, carte, compte) masqués. */
@@ -354,7 +396,7 @@ public class SasPayPaymentProvider implements PaymentProviderAdapter {
             boolean refused = e.getStatusCode().is4xxClientError();
             log.warn("SasPay {} -> HTTP {} {}", path, e.getStatusCode().value(), forLog(e.getResponseBodyAsString()));
             throw new ProviderException("SasPay HTTP " + e.getStatusCode().value() + errorCode(e.getResponseBodyAsString()),
-                    refused, e);
+                    refused, e, refused ? errorMessage(e.getResponseBodyAsString()) : null);
         } catch (Exception e) {
             log.warn("SasPay {} unreachable: {}", path, e.toString());
             throw new ProviderException("SasPay unreachable", false, e);
@@ -369,6 +411,22 @@ public class SasPayPaymentProvider implements PaymentProviderAdapter {
         } catch (Exception e) {
             throw new ProviderException("Unexpected SasPay response", false, e);
         }
+    }
+
+    /** Message lisible d'un refus SasPay (« message », à défaut « detail »), numéros masqués, 300 caractères au plus. */
+    String errorMessage(String body) {
+        try {
+            JsonNode n = mapper.readTree(body);
+            for (String f : new String[]{"message", "detail", "error"}) {
+                JsonNode v = n.path(f);
+                if (v.isTextual() && !v.asText().isBlank()) {
+                    return forLog(v.asText().trim());
+                }
+            }
+        } catch (Exception ignored) {
+            // corps non JSON
+        }
+        return null;
     }
 
     private String errorCode(String body) {

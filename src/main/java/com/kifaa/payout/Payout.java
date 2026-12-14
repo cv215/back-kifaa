@@ -40,6 +40,18 @@ public class Payout {
     @Column(nullable = false)
     private String status;
 
+    @jakarta.persistence.Column(name = "failure_reason", length = 300)
+    private String failureReason;
+
+    public String getFailureReason() {
+        return failureReason;
+    }
+
+    public void setFailureReason(String reason) {
+        this.failureReason = reason == null || reason.isBlank() ? null
+                : (reason.length() > 300 ? reason.substring(0, 300) : reason);
+    }
+
     @Column(name = "provider_reference")
     private String providerReference;
 

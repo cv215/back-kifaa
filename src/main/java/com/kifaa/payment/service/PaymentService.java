@@ -167,7 +167,8 @@ public class PaymentService {
     /** L'exception annule la transaction locale : aucun paiement n'est enregistré, le client peut rejouer sa demande. */
     public static BusinessException providerError(PaymentProviderAdapter.ProviderException e) {
         if (e.refused()) {
-            return BusinessException.unprocessable("PROVIDER_REFUSED", "The payment provider refused the request: " + e.getMessage());
+            BusinessException b = BusinessException.unprocessable("PROVIDER_REFUSED", "The payment provider refused the request: " + e.getMessage());
+            return e.reason() == null ? b : b.withDetail("reason", e.reason());
         }
         return new BusinessException("PROVIDER_UNAVAILABLE", HttpStatus.BAD_GATEWAY,
                 "Payment provider unavailable; retry with the same Idempotency-Key");
@@ -229,8 +230,11 @@ public class PaymentService {
         }
         if (ev.outcome() == Outcome.FAILED) {
             p.setStatus(Payment.Status.FAILED, now);
-            audit.log(null, "PAYMENT_FAILED", "Payment", p.getId(), null);
-            notifier.notify(p.getUserId(), "Paiement échoué / Payment failed", p.getReference());
+            String reason = providers.forCode(providerCode).failureReason(p.getProviderReference()).orElse(null);
+            p.setFailureReason(reason);
+            audit.log(null, "PAYMENT_FAILED", "Payment", p.getId(), reason);
+            notifier.notify(p.getUserId(), "Paiement échoué / Payment failed",
+                    p.getReference() + (reason == null ? "" : " : " + reason));
             return;
         }
         // Montant réellement reçu après commission SASPAY : lu dans la notification, jamais estimé.

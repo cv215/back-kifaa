@@ -69,6 +69,11 @@ public interface PaymentProviderAdapter {
      * Vide tant que l'opération est en cours, ou si le prestataire n'offre pas cette vérification.
      * L'événement rendu porte le MÊME identifiant que la notification correspondante : traité une seule fois.
      */
+    /** Motif d'échec d'une opération, tel que le prestataire le donne (texte lisible), ou vide. */
+    default java.util.Optional<String> failureReason(String providerReference) {
+        return java.util.Optional.empty();
+    }
+
     default java.util.Optional<ProviderEvent> checkStatus(Kind kind, String providerReference) {
         return java.util.Optional.empty();
     }
@@ -99,10 +104,21 @@ public interface PaymentProviderAdapter {
     /** Le prestataire a refusé la demande ou est injoignable : l'opération n'a pas été créée de notre côté. */
     class ProviderException extends RuntimeException {
         private final boolean refused;
+        private final String reason;
 
         public ProviderException(String message, boolean refused, Throwable cause) {
+            this(message, refused, cause, null);
+        }
+
+        /** @param reason motif lisible donné par le prestataire (affiché à l'utilisateur), ou null */
+        public ProviderException(String message, boolean refused, Throwable cause, String reason) {
             super(message, cause);
             this.refused = refused;
+            this.reason = reason;
+        }
+
+        public String reason() {
+            return reason;
         }
 
         /** true : refus explicite (4xx) ; false : panne/délai, résultat inconnu côté prestataire. */

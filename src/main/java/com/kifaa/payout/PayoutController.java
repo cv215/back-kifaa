@@ -61,7 +61,7 @@ public class PayoutController {
     }
 
     public record PayoutView(String reference, long amount, long fee, Long realAmount, Long debited, String status, Long destinationId,
-                             Instant createdAt) {
+                             Instant createdAt, String failureReason) {
     }
 
     private final PayoutService service;
@@ -161,6 +161,6 @@ public class PayoutController {
 
     static PayoutView view(Payout p) {
         return new PayoutView(p.getReference(), p.getAmount(), p.getFee(), p.getRealAmount(), p.getDebitedAmount(), p.getStatus(),
-                p.getDestinationId(), p.getCreatedAt());
+                p.getDestinationId(), p.getCreatedAt(), p.getFailureReason());
     }
 }
