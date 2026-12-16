@@ -89,7 +89,7 @@ public class SandboxPaymentProvider implements PaymentProviderAdapter {
         return java.util.OptionalLong.of(simulatedFee(amount));
     }
 
-    /** Commission simulée, mode DEDUCTED (comme demandé à SasPay). */
+    /** Commission simulée, mode DEDUCTED. */
     public long simulatedFee(long amount) {
         return java.math.BigDecimal.valueOf(amount).multiply(simulatedFeePercent)
                 .divide(java.math.BigDecimal.valueOf(100), 0, java.math.RoundingMode.HALF_UP).longValueExact();

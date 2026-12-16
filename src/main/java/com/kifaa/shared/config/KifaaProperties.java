@@ -28,15 +28,16 @@ public record KifaaProperties(Security security, Bootstrap bootstrap, Transactio
     public record Risk(boolean requireKycForFinance, java.math.BigDecimal unverifiedRatePercent) {
     }
 
-    public record Payments(boolean sandboxEnabled, String sandboxWebhookSecret, SasPay saspay) {
+    public record Payments(boolean sandboxEnabled, String sandboxWebhookSecret, NotchPay notchpay) {
     }
 
     /**
-     * Agrégateur SasPay (https://docs.saspay.me). L'environnement est déterminé par l'URL appelée,
-     * PAS par le préfixe de la clé : la cohérence URL / clé / environnement Kifaa est vérifiée au démarrage.
+     * Notch Pay (https://developer.notchpay.co). Même adresse en test et en réel : la concordance des clés avec
+     * l'environnement Kifaa est vérifiée au démarrage. Taux de frais : https://notchpay.co/pricing (hors taxes).
      */
-    public record SasPay(boolean enabled, String baseUrl, String apiKey, String webhookSecret, String country,
-                         String currency, int timeoutSeconds) {
+    public record NotchPay(boolean enabled, String publicKey, String privateKey, String hashKey, String country,
+                           String currency, java.math.BigDecimal collectionFeePercent,
+                           java.math.BigDecimal payoutFeePercent, int timeoutSeconds) {
     }
 
     public record Storage(long maxUploadBytes) {

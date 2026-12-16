@@ -28,7 +28,7 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <ul>
  *   <li>SD = compte USER_AVAILABLE du grand livre (visible par le client) ;</li>
- *   <li>SP = SD - frais SASPAY non recouvrés (table user_financial_states ; administration autorisée uniquement) ;</li>
+ *   <li>SP = SD - frais Notch Pay non recouvrés (table user_financial_states ; administration autorisée uniquement) ;</li>
  *   <li>CP = commission KIFAA, créditée au compte PLATFORM_COMMISSION ;</li>
  *   <li>SA = solde du compte PLATFORM_COMMISSION (Super Admin uniquement).</li>
  * </ul>
@@ -44,10 +44,10 @@ public class FinancialEngine {
     /** Motif interne d'un refus (lié à SP) : journal serveur uniquement, jamais renvoyé au client. */
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(FinancialEngine.class);
 
-    public record Balances(long sd, long sp, long uncoveredSaspayFees) {
+    public record Balances(long sd, long sp, long uncoveredProviderFees) {
     }
 
-    public record WithdrawalPlan(long mp, long saspayFee, WithdrawalResult result, long sdBefore, long spBefore,
+    public record WithdrawalPlan(long mp, long providerFee, WithdrawalResult result, long sdBefore, long spBefore,
                                  FinancialRuleVersion version) {
     }
 
@@ -85,7 +85,7 @@ public class FinancialEngine {
     @Transactional(readOnly = true)
     public Balances balances(Long userId) {
         long sd = ledger.userBalance(userId, AccountKind.USER_AVAILABLE);
-        List<Long> u = jdbc.queryForList("SELECT uncovered_saspay_fees FROM user_financial_states WHERE user_id = ?", Long.class, userId);
+        List<Long> u = jdbc.queryForList("SELECT uncovered_provider_fees FROM user_financial_states WHERE user_id = ?", Long.class, userId);
         long unc = u.isEmpty() ? 0 : u.get(0);
         return new Balances(sd, sd - unc, unc);
     }
@@ -99,18 +99,18 @@ public class FinancialEngine {
     // ================================================================== dépôt
 
     /**
-     * Dépôt confirmé par l'agrégateur : SD += montant du dépôt ; SP += montant après commission SASPAY ; CP = 0 ; SA inchangé.
+     * Dépôt confirmé par l'agrégateur : SD += montant du dépôt ; SP += montant après commission Notch Pay ; CP = 0 ; SA inchangé.
      *
      * @param amount        montant du dépôt (crédité sur SD)
      * @param providerTotal montant encaissé par le prestataire pour ce paiement (montant + éventuels anciens frais client)
-     * @param netReceived   montant réellement reçu par KIFAA après commission SASPAY (notification)
+     * @param netReceived   montant réellement reçu par KIFAA après commission Notch Pay (notification)
      * @param legacyClientFee frais facturés au client par l'ancien système (0 pour tout dépôt créé avec le moteur)
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public void deposit(Long userId, String reference, String providerReference, String providerCode, long amount,
                         long providerTotal, long netReceived, long legacyClientFee) {
-        long saspayFee = providerTotal - netReceived;
-        if (saspayFee < 0 || netReceived < 0) {
+        long providerFee = providerTotal - netReceived;
+        if (providerFee < 0 || netReceived < 0) {
             throw new IllegalStateException("Incoherent provider amounts");
         }
         long unc = lockState(userId);
@@ -122,12 +122,12 @@ public class FinancialEngine {
         String clearing = ledger.providerClearingAccount(providerCode);
         ledger.post(new JournalDraft("DEPOSIT", "payment:" + reference, "Deposit " + reference)
                 .debit(clearing, netReceived)
-                .debit(ledger.platformProviderFeesAccount(), saspayFee)
+                .debit(ledger.platformProviderFeesAccount(), providerFee)
                 .credit(ledger.userAccount(userId, AccountKind.USER_AVAILABLE), amount)
                 .credit(ledger.platformCommissionAccount(), legacyClientFee), null, reference, null);
         setUncovered(userId, r.sdAfter() - r.spAfter());
         Map<String, Object> op = base("DEPOSIT", reference, providerReference, userId, amount, null);
-        op.put("saspay_fee", saspayFee);
+        op.put("provider_fee", providerFee);
         op.put("credited_amount", amount);
         op.put("kifaa_commission", 0);
         op.put("sd_before", sd);
@@ -138,19 +138,19 @@ public class FinancialEngine {
         record(op);
     }
 
-    /** Commission SASPAY prélevée sur le paiement d'une transaction sécurisée : charge de KIFAA, soldes clients inchangés. */
+    /** Commission Notch Pay prélevée sur le paiement d'une transaction sécurisée : charge de KIFAA, soldes clients inchangés. */
     @Transactional(propagation = Propagation.MANDATORY)
     public void transactionPaymentFee(Long userId, String reference, String providerReference, String providerCode, long amount,
-                                      long saspayFee) {
-        if (saspayFee <= 0) {
+                                      long providerFee) {
+        if (providerFee <= 0) {
             return;
         }
-        ledger.post(new JournalDraft("PROVIDER_FEE", "provider-fee:" + reference, "SasPay fee on " + reference)
-                .debit(ledger.platformProviderFeesAccount(), saspayFee)
-                .credit(ledger.providerClearingAccount(providerCode), saspayFee), null, reference, null);
+        ledger.post(new JournalDraft("PROVIDER_FEE", "provider-fee:" + reference, "Notch Pay fee on " + reference)
+                .debit(ledger.platformProviderFeesAccount(), providerFee)
+                .credit(ledger.providerClearingAccount(providerCode), providerFee), null, reference, null);
         Balances b = balances(userId);
         Map<String, Object> op = base("TRANSACTION_PAYMENT_FEE", reference, providerReference, userId, amount, null);
-        op.put("saspay_fee", saspayFee);
+        op.put("provider_fee", providerFee);
         op.put("sd_before", b.sd());
         op.put("sd_after", b.sd());
         op.put("sp_before", b.sp());
@@ -163,19 +163,19 @@ public class FinancialEngine {
 
     /** Simulation sans verrou (aperçu à l'écran) : aucun solde modifié. */
     @Transactional(readOnly = true)
-    public WithdrawalPlan previewWithdrawal(Long userId, long mp, long saspayFee) {
+    public WithdrawalPlan previewWithdrawal(Long userId, long mp, long providerFee) {
         FinancialRuleVersion v = rules.requireActive();
         Balances b = balances(userId);
-        return new WithdrawalPlan(mp, saspayFee, FinancialFormulas.withdrawal(b.sd(), b.sp(), mr(mp, saspayFee), v.rounding()),
+        return new WithdrawalPlan(mp, providerFee, FinancialFormulas.withdrawal(b.sd(), b.sp(), mr(mp, providerFee), v.rounding()),
                 b.sd(), b.sp(), v);
     }
 
     /** Plus grand retrait possible maintenant (mêmes formules que la réservation), sans verrou ; 0 si aucun. */
     @Transactional(readOnly = true)
-    public long maxWithdrawal(Long userId, long min, java.util.function.LongUnaryOperator saspayFee) {
+    public long maxWithdrawal(Long userId, long min, java.util.function.LongUnaryOperator providerFee) {
         FinancialRuleVersion v = rules.requireActive();
         Balances b = balances(userId);
-        return FinancialFormulas.maxWithdrawal(b.sd(), b.sp(), min, saspayFee, v.rounding());
+        return FinancialFormulas.maxWithdrawal(b.sd(), b.sp(), min, providerFee, v.rounding());
     }
 
     /**
@@ -184,19 +184,19 @@ public class FinancialEngine {
      * pour le décaissement.
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public WithdrawalPlan reserveWithdrawal(Long userId, String reference, long mp, long saspayFee) {
+    public WithdrawalPlan reserveWithdrawal(Long userId, String reference, long mp, long providerFee) {
         FinancialRuleVersion v = rules.requireActive();
         long unc = lockState(userId);
         long sd = ledger.lockedUserBalance(userId, AccountKind.USER_AVAILABLE);
         long sp = sd - unc;
-        WithdrawalResult r = FinancialFormulas.withdrawal(sd, sp, mr(mp, saspayFee), v.rounding());
+        WithdrawalResult r = FinancialFormulas.withdrawal(sd, sp, mr(mp, providerFee), v.rounding());
         if (r.refused()) {
             log.info("Withdrawal refused user={} ref={} reason={}", userId, reference, r.refusalReason());
             throw BusinessException.unprocessable("WITHDRAWAL_IMPOSSIBLE",
                     "Your available balance does not allow this withdrawal. Enter a lower amount.");
         }
-        // SD baisse de sdDebit ; MP part chez SASPAY ; CP au solde administratif ; le reste (1/100 × SD - CP - commission
-        // SASPAY du retrait) régularise les frais SASPAY pris en charge par KIFAA.
+        // SD baisse de sdDebit ; MP part chez Notch Pay ; CP au solde administratif ; le reste (1/100 × SD - CP - commission
+        // Notch Pay du retrait) régularise les frais Notch Pay pris en charge par KIFAA.
         long toFees = r.sdDebit() - mp - r.cp();
         JournalDraft j = new JournalDraft("PAYOUT_RESERVATION", "payout-reserve:" + reference, "Payout " + reference)
                 .debit(ledger.userAccount(userId, AccountKind.USER_AVAILABLE), r.sdDebit())
@@ -211,7 +211,7 @@ public class FinancialEngine {
         setUncovered(userId, r.sdAfter() - r.spAfter());
         Map<String, Object> op = base("WITHDRAWAL", reference, null, userId, mp, v.getId());
         op.put("scenario", r.scenario().name());
-        op.put("saspay_fee", saspayFee);
+        op.put("provider_fee", providerFee);
         op.put("real_amount", r.mr());
         op.put("deduction_one_pct", r.onePercentOfSd());
         op.put("debited_amount", r.sdDebit());
@@ -225,10 +225,10 @@ public class FinancialEngine {
         op.put("sa_after", administrativeBalance());
         op.put("status", "RESERVED");
         record(op);
-        return new WithdrawalPlan(mp, saspayFee, r, sd, sp, v);
+        return new WithdrawalPlan(mp, providerFee, r, sd, sp, v);
     }
 
-    /** Décaissement confirmé par SASPAY : MP quitte le compte prestataire ; écart de commission signalé, jamais corrigé en silence. */
+    /** Décaissement confirmé par Notch Pay : MP quitte le compte prestataire ; écart de commission signalé, jamais corrigé en silence. */
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean settleWithdrawal(Long userId, String reference, String providerReference, String providerCode, long mp,
                                     long estimatedFee, Long actualFee) {
@@ -238,7 +238,7 @@ public class FinancialEngine {
         boolean mismatch = actualFee != null && actualFee != estimatedFee;
         Balances b = balances(userId);
         Map<String, Object> op = base("WITHDRAWAL_SETTLED", reference, providerReference, userId, mp, null);
-        op.put("saspay_fee", actualFee);
+        op.put("provider_fee", actualFee);
         op.put("real_amount", actualFee == null ? null : mp - actualFee);
         op.put("sd_before", b.sd());
         op.put("sd_after", b.sd());
@@ -381,24 +381,24 @@ public class FinancialEngine {
 
     // ================================================================== outils
 
-    /** MR = MP - commission SASPAY (mode DEDUCTED : le bénéficiaire reçoit MP moins la commission). */
-    static long mr(long mp, long saspayFee) {
-        long mr = mp - saspayFee;
-        if (saspayFee < 0 || mr <= 0) {
+    /** MR = MP - commission Notch Pay (le bénéficiaire reçoit MP moins la commission). */
+    static long mr(long mp, long providerFee) {
+        long mr = mp - providerFee;
+        if (providerFee < 0 || mr <= 0) {
             throw BusinessException.unprocessable("WITHDRAWAL_AMOUNT_TOO_LOW", "Amount does not cover the provider fee");
         }
         return mr;
     }
 
-    /** Crée au besoin puis verrouille l'état réel du compte ; renvoie les frais SASPAY non recouvrés. */
+    /** Crée au besoin puis verrouille l'état réel du compte ; renvoie les frais Notch Pay non recouvrés. */
     private long lockState(Long userId) {
-        jdbc.update("INSERT IGNORE INTO user_financial_states (user_id, uncovered_saspay_fees, updated_at) VALUES (?, 0, UTC_TIMESTAMP(6))", userId);
-        Long v = jdbc.queryForObject("SELECT uncovered_saspay_fees FROM user_financial_states WHERE user_id = ? FOR UPDATE", Long.class, userId);
+        jdbc.update("INSERT IGNORE INTO user_financial_states (user_id, uncovered_provider_fees, updated_at) VALUES (?, 0, UTC_TIMESTAMP(6))", userId);
+        Long v = jdbc.queryForObject("SELECT uncovered_provider_fees FROM user_financial_states WHERE user_id = ? FOR UPDATE", Long.class, userId);
         return v == null ? 0 : v;
     }
 
     private void setUncovered(Long userId, long value) {
-        jdbc.update("UPDATE user_financial_states SET uncovered_saspay_fees = ?, updated_at = UTC_TIMESTAMP(6) WHERE user_id = ?",
+        jdbc.update("UPDATE user_financial_states SET uncovered_provider_fees = ?, updated_at = UTC_TIMESTAMP(6) WHERE user_id = ?",
                 Math.max(0, value), userId);
     }
 

@@ -7,7 +7,7 @@ import java.util.Set;
  * Contrat d'intégration d'un prestataire de paiement agréé (MTN MoMo, Orange Money, banque, cartes).
  * Les API réelles ne sont PAS inventées : chaque prestataire retenu (D16) fait l'objet d'un adaptateur
  * écrit à partir de sa documentation officielle et testé dans son environnement de test.
- * Un agrégateur (ex. SasPay) peut couvrir plusieurs moyens de paiement.
+ * Un agrégateur (ex. Notch Pay) peut couvrir plusieurs moyens de paiement.
  */
 public interface PaymentProviderAdapter {
 
@@ -26,8 +26,8 @@ public interface PaymentProviderAdapter {
     InitResult initiatePayout(PayoutRequest request);
 
     /**
-     * Commission que l'agrégateur prélèvera sur un décaissement de {@code amount} (mode DEDUCTED : le bénéficiaire reçoit
-     * amount - commission). Vide si le prestataire ne publie pas sa grille : le retrait est alors refusé (aucun taux inventé).
+     * Commission que l'agrégateur prélèvera sur un décaissement de {@code amount} (le bénéficiaire reçoit
+     * amount - commission). Vide si le prestataire ne publie pas son tarif : le retrait est alors refusé (aucun taux inventé).
      */
     default java.util.OptionalLong estimatePayoutFee(String method, long amount) {
         return java.util.OptionalLong.empty();
@@ -36,7 +36,7 @@ public interface PaymentProviderAdapter {
     /** Vérifie la signature de la notification et l'interprète. Lève une exception si la signature est invalide. */
     ProviderEvent verifyAndParse(Map<String, String> headers, String rawBody);
 
-    /** Payeur : coordonnées exigées par certains prestataires (SasPay : nom, prénom, email, téléphone). */
+    /** Payeur : coordonnées exigées par certains prestataires (Notch Pay : nom, prénom, email, téléphone). */
     record Payer(String phone, String email, String firstName, String lastName) {
     }
 
@@ -48,14 +48,19 @@ public interface PaymentProviderAdapter {
     }
 
     record PayoutRequest(String method, String kifaaReference, String idempotencyKey, long amount,
-                         String destinationAccount) {
+                         String destinationAccount, String beneficiaryName) {
     }
 
     /**
+     * @param ussdCode    code à composer si la demande de confirmation n'apparaît pas sur le téléphone (null sinon)
      * @param checkoutUrl page de paiement hébergée par l'opérateur (https), quand le paiement ne se fait pas par une demande
      *                    poussée sur le téléphone : le client DOIT l'ouvrir, sinon aucun paiement n'a lieu. Null sinon.
      */
-    record InitResult(String providerReference, String instructions, String checkoutUrl) {
+    record InitResult(String providerReference, String instructions, String checkoutUrl, String ussdCode) {
+        public InitResult(String providerReference, String instructions, String checkoutUrl) {
+            this(providerReference, instructions, checkoutUrl, null);
+        }
+
         public InitResult(String providerReference, String instructions) {
             this(providerReference, instructions, null);
         }
@@ -69,11 +74,6 @@ public interface PaymentProviderAdapter {
      * Vide tant que l'opération est en cours, ou si le prestataire n'offre pas cette vérification.
      * L'événement rendu porte le MÊME identifiant que la notification correspondante : traité une seule fois.
      */
-    /** Motif d'échec d'une opération, tel que le prestataire le donne (texte lisible), ou vide. */
-    default java.util.Optional<String> failureReason(String providerReference) {
-        return java.util.Optional.empty();
-    }
-
     default java.util.Optional<ProviderEvent> checkStatus(Kind kind, String providerReference) {
         return java.util.Optional.empty();
     }
@@ -86,10 +86,17 @@ public interface PaymentProviderAdapter {
      * @param fee        commission réellement appliquée par le prestataire (null si non communiquée)
      * @param netAmount  montant net après commission (null si non communiqué)
      * @param charged    montant réellement débité au payeur (null si non communiqué)
-     * @param feeMode    ADD_ON ou DEDUCTED (null si non communiqué)
+     * @param feeMode    ADD_ON ou DEDUCTED (null si non communiqué) ; retrait ADD_ON : amount = montant envoyé (MR)
+     * @param reason     motif d'échec lisible (null si non communiqué)
+     * @param merchantReference référence envoyée par KIFAA : retrouve une opération dont la réponse initiale s'est perdue
      */
     record ProviderEvent(String eventId, String providerReference, Outcome outcome, long amount, Long fee, Long netAmount,
-                         Long charged, String feeMode) {
+                         Long charged, String feeMode, String reason, String merchantReference) {
+        public ProviderEvent(String eventId, String providerReference, Outcome outcome, long amount, Long fee,
+                             Long netAmount, Long charged, String feeMode) {
+            this(eventId, providerReference, outcome, amount, fee, netAmount, charged, feeMode, null, null);
+        }
+
         public ProviderEvent(String eventId, String providerReference, Outcome outcome, long amount) {
             this(eventId, providerReference, outcome, amount, null, null, null, null);
         }

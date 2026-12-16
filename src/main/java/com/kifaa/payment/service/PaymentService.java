@@ -84,7 +84,7 @@ public class PaymentService {
         this.clock = clock;
     }
 
-    public record Initiated(Payment payment, String instructions) {
+    public record Initiated(Payment payment, String instructions, String ussdCode) {
     }
 
     /** Montant minimal d'un dépôt, en FCFA (décision du 8 décembre 2026). */
@@ -97,8 +97,8 @@ public class PaymentService {
     }
 
     /**
-     * Dépôt (moteur financier) : le client paie exactement le montant saisi ; à la confirmation de SASPAY, SD reçoit ce
-     * montant et SP le montant réellement reçu après commission SASPAY (lue dans la notification) ; CP = 0.
+     * Dépôt (moteur financier) : le client paie exactement le montant saisi ; à la confirmation de Notch Pay, SD reçoit ce
+     * montant et SP le montant réellement reçu après commission Notch Pay (communiquée, ou calculée au taux publié) ; CP = 0.
      * Refusé tant qu'aucune version des règles financières n'a été approuvée et activée par le Super Admin.
      */
     @Transactional
@@ -106,7 +106,7 @@ public class PaymentService {
         var existing = payments.findByUserIdAndIdempotencyKey(userId, idempotencyKey);
         if (existing.isPresent()) {
             BusinessException.requireSameRequest(existing.get().getTransactionId() == null && existing.get().getAmount() == amount);
-            return new Initiated(existing.get(), null);
+            return new Initiated(existing.get(), null, null);
         }
         requireDepositMinimum(amount);
         User u = guard.requireEligibleForDeposit(userId);   // dépôt : ni documents ni photo exigés
@@ -121,7 +121,7 @@ public class PaymentService {
         var existing = payments.findByUserIdAndIdempotencyKey(userId, idempotencyKey);
         if (existing.isPresent()) {
             BusinessException.requireSameRequest(txId.equals(existing.get().getTransactionId()));
-            return new Initiated(existing.get(), null);
+            return new Initiated(existing.get(), null, null);
         }
         Transaction tx = transactions.lockAsPartyForPayment(userId, txId);
         if (!tx.isClient(userId)) {
@@ -161,7 +161,7 @@ public class PaymentService {
         }
         p.attachProviderReference(init.providerReference(), init.checkoutUrl(), now);
         audit.log(u.getId(), "PAYMENT_INITIATED", "Payment", p.getId(), purpose + " " + amount + "+" + fee + (providerCost > 0 ? " providerCost=" + providerCost : ""));
-        return new Initiated(p, init.instructions());
+        return new Initiated(p, init.instructions(), init.ussdCode());
     }
 
     /** L'exception annule la transaction locale : aucun paiement n'est enregistré, le client peut rejouer sa demande. */
@@ -230,14 +230,14 @@ public class PaymentService {
         }
         if (ev.outcome() == Outcome.FAILED) {
             p.setStatus(Payment.Status.FAILED, now);
-            String reason = providers.forCode(providerCode).failureReason(p.getProviderReference()).orElse(null);
+            String reason = ev.reason();
             p.setFailureReason(reason);
             audit.log(null, "PAYMENT_FAILED", "Payment", p.getId(), reason);
             notifier.notify(p.getUserId(), "Paiement échoué / Payment failed",
                     p.getReference() + (reason == null ? "" : " : " + reason));
             return;
         }
-        // Montant réellement reçu après commission SASPAY : lu dans la notification, jamais estimé.
+        // Montant réellement reçu après commission : communiqué par le prestataire ou, à défaut (Notch Pay), calculé au taux publié.
         Long net = netReceived(p, ev);
         if (net == null) {
             p.setStatus(Payment.Status.UNKNOWN, now);
@@ -245,10 +245,10 @@ public class PaymentService {
                     + " net=" + ev.netAmount() + " charged=" + ev.charged() + " mode=" + ev.feeMode());
             return;
         }
-        long saspayFee = p.expectedTotal() - net;
-        p.recordProviderCost(saspayFee);
+        long providerFee = p.expectedTotal() - net;
+        p.recordProviderCost(providerFee);
         p.setStatus(Payment.Status.CONFIRMED, now);
-        audit.log(null, "PAYMENT_CONFIRMED", "Payment", p.getId(), "provider=" + providerCode + " saspayFee=" + saspayFee);
+        audit.log(null, "PAYMENT_CONFIRMED", "Payment", p.getId(), "provider=" + providerCode + " providerFee=" + providerFee);
         if (Payment.Purpose.DEPOSIT.name().equals(p.getPurpose())) {
             engine.deposit(p.getUserId(), p.getReference(), p.getProviderReference(), providerCode, p.getAmount(),
                     p.expectedTotal(), net, p.getFee());
@@ -258,7 +258,7 @@ public class PaymentService {
         Transaction tx = transactions.getAsParty(p.getUserId(), p.getTransactionId(), true);
         if (tx.getStatus() == TransactionStatus.AWAITING_PAYMENT) {
             transactions.markFunded(tx.getId(), providerCode, p.getReference());
-            engine.transactionPaymentFee(p.getUserId(), p.getReference(), p.getProviderReference(), providerCode, p.getAmount(), saspayFee);
+            engine.transactionPaymentFee(p.getUserId(), p.getReference(), p.getProviderReference(), providerCode, p.getAmount(), providerFee);
         } else {
             // Transaction annulée/modifiée entre-temps : les fonds reçus restent au client, comme un dépôt (SD et SP).
             engine.deposit(p.getUserId(), p.getReference(), p.getProviderReference(), providerCode, p.getAmount(),

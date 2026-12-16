@@ -16,11 +16,11 @@ class FinancialFormulasTest {
     // ---------------------------------------------------------------- dépôt
 
     @Test
-    void depositCreditsSdWithAmountAndSpWithNetAfterSaspay() {
+    void depositCreditsSdWithAmountAndSpWithNetAfterProvider() {
         var d = FinancialFormulas.deposit(0, 0, 100_000, 98_250);
         assertThat(d.sdAfter()).isEqualTo(100_000);
         assertThat(d.spAfter()).isEqualTo(98_250);
-        assertThat(d.saspayFee()).isEqualTo(1_750);
+        assertThat(d.providerFee()).isEqualTo(1_750);
         assertThat(d.cp()).isZero();
         var again = FinancialFormulas.deposit(100_000, 98_250, 10_000, 10_000);
         assertThat(again.sdAfter()).isEqualTo(110_000);
@@ -55,7 +55,7 @@ class FinancialFormulasTest {
 
     @Test
     void withdrawalScenarioB_generatesCommissionWhenSpExceedsSd() {
-        // SD = 200 000 ; SP = 200 000 (aucun frais SASPAY non recouvré) ; MR = 50 000
+        // SD = 200 000 ; SP = 200 000 (aucun frais Notch Pay non recouvré) ; MR = 50 000
         var w = FinancialFormulas.withdrawal(200_000, 200_000, 50_000, R);
         assertThat(w.onePercentOfSd()).isEqualTo(2_000);
         assertThat(w.sdAfter()).isEqualTo(148_000);

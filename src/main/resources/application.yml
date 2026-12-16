@@ -160,15 +160,18 @@ kifaa:
     # SANDBOX = simulation technique. Interdit en profil prod (voir SandboxGuard).
     sandbox-enabled: ${KIFAA_PAYMENT_SANDBOX_ENABLED:false}
     sandbox-webhook-secret: ${KIFAA_SANDBOX_WEBHOOK_SECRET:}
-    # Agrégateur SasPay (MTN MoMo / Orange Money). En SANDBOX Kifaa : sandbox-api.saspay.me + clé sk_test_ obligatoires.
-    saspay:
-      enabled: ${KIFAA_SASPAY_ENABLED:false}
-      base-url: ${KIFAA_SASPAY_BASE_URL:https://sandbox-api.saspay.me/api/v1}
-      api-key: ${KIFAA_SASPAY_API_KEY:}
-      webhook-secret: ${KIFAA_SASPAY_WEBHOOK_SECRET:}
-      country: ${KIFAA_SASPAY_COUNTRY:CM}
-      currency: ${KIFAA_SASPAY_CURRENCY:XAF}
-      timeout-seconds: ${KIFAA_SASPAY_TIMEOUT_SECONDS:20}
+    # Notch Pay (MTN MoMo / Orange Money). SANDBOX Kifaa : clés de test (« pk_test… ») ; sinon clés réelles.
+    notchpay:
+      enabled: ${KIFAA_NOTCHPAY_ENABLED:false}
+      public-key: ${KIFAA_NOTCHPAY_PUBLIC_KEY:}
+      private-key: ${KIFAA_NOTCHPAY_PRIVATE_KEY:}
+      hash-key: ${KIFAA_NOTCHPAY_HASH_KEY:}
+      country: ${KIFAA_NOTCHPAY_COUNTRY:CM}
+      currency: ${KIFAA_NOTCHPAY_CURRENCY:XAF}
+      # Taux publiés par Notch Pay pour le Cameroun (hors taxes) : l'API ne communique pas les frais.
+      collection-fee-percent: ${KIFAA_NOTCHPAY_COLLECTION_FEE_PERCENT:2.5}
+      payout-fee-percent: ${KIFAA_NOTCHPAY_PAYOUT_FEE_PERCENT:1}
+      timeout-seconds: ${KIFAA_NOTCHPAY_TIMEOUT_SECONDS:20}
   # Fichiers des utilisateurs : chiffrés puis stockés dans MySQL (table stored_files), plus de stockage S3.
   storage:
     max-upload-bytes: 10485760

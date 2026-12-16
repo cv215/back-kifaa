@@ -132,10 +132,10 @@ public class PayoutService {
     // ---------- Retrait ----------
 
     /**
-     * Aperçu d'un retrait pour le client (aucun solde modifié). SP n'est jamais exposé : seuls MP, la commission SASPAY
+     * Aperçu d'un retrait pour le client (aucun solde modifié). SP n'est jamais exposé : seuls MP, la commission Notch Pay
      * estimée, MR, la retenue de 1 % de SD, le montant débité de SD, SD après et le motif d'un éventuel refus.
      */
-    public record WithdrawalQuote(long amount, long saspayFee, long realAmount, long onePercent, long debited, long balanceAfter,
+    public record WithdrawalQuote(long amount, long providerFee, long realAmount, long onePercent, long debited, long balanceAfter,
                                   boolean allowed, String refusalReason, long maxAmount) {
     }
 
@@ -146,16 +146,16 @@ public class PayoutService {
     }
 
     private WithdrawalQuote quoteFor(Long userId, String method, long amount) {
-        WithdrawalPlan plan = engine.previewWithdrawal(userId, amount, saspayPayoutFee(method, amount));
+        WithdrawalPlan plan = engine.previewWithdrawal(userId, amount, providerPayoutFee(method, amount));
         var r = plan.result();
-        return new WithdrawalQuote(amount, plan.saspayFee(), r.mr(), r.onePercentOfSd(), r.refused() ? 0 : r.sdDebit(),
+        return new WithdrawalQuote(amount, plan.providerFee(), r.mr(), r.onePercentOfSd(), r.refused() ? 0 : r.sdDebit(),
                 r.refused() ? plan.sdBefore() : r.sdAfter(), !r.refused(), r.refused() ? "INSUFFICIENT_BALANCE" : null,
                 maxWithdrawal(userId, method));
     }
 
-    /** Plus grand retrait possible maintenant par ce moyen (commission SASPAY comprise) ; 0 si aucun. */
+    /** Plus grand retrait possible maintenant par ce moyen (commission Notch Pay comprise) ; 0 si aucun. */
     private long maxWithdrawal(Long userId, String method) {
-        return engine.maxWithdrawal(userId, MIN_AMOUNT, mp -> saspayPayoutFee(method, mp));
+        return engine.maxWithdrawal(userId, MIN_AMOUNT, mp -> providerPayoutFee(method, mp));
     }
 
     /** Refus de retrait avec, pour l'utilisateur, le montant qu'il peut retirer (jamais le motif ni SP). */
@@ -170,10 +170,10 @@ public class PayoutService {
     }
 
     /**
-     * Commission SASPAY du décaissement, d'après la grille tarifaire réelle du compte (GET /pricing/my-rates/) :
-     * jamais inventée. Sans grille exploitable, le retrait est refusé.
+     * Commission Notch Pay du décaissement, calculée au taux publié (réglable) :
+     * Sans tarif connu, le retrait est refusé.
      */
-    private long saspayPayoutFee(String method, long amount) {
+    private long providerPayoutFee(String method, long amount) {
         return providers.forMethod(method).estimatePayoutFee(method, amount).orElseThrow(() ->
                 BusinessException.unprocessable("PAYOUT_FEE_UNAVAILABLE", "The provider payout fee is not available"));
     }
@@ -200,14 +200,14 @@ public class PayoutService {
             throw BusinessException.unprocessable("DESTINATION_NOT_VERIFIED", "Destination must be verified first");
         }
         PaymentProviderAdapter provider = providers.forMethod(d.getMethod());
-        long saspayFee = saspayPayoutFee(d.getMethod(), amount);
+        long providerFee = providerPayoutFee(d.getMethod(), amount);
         Instant now = Instant.now(clock);
-        // MP est envoyé à SASPAY (commission déduite : le bénéficiaire reçoit MR = MP - commission SASPAY).
-        Payout p = payouts.save(new Payout("PO-" + Hashing.alnumCode(12), idempotencyKey, userId, destinationId, amount, saspayFee,
+        // MP couvre l'envoi et la commission de Notch Pay : le bénéficiaire reçoit MR = MP - commission.
+        Payout p = payouts.save(new Payout("PO-" + Hashing.alnumCode(12), idempotencyKey, userId, destinationId, amount, providerFee,
                 env.financial(), now));
         WithdrawalPlan plan;
         try {
-            plan = engine.reserveWithdrawal(userId, p.getReference(), amount, saspayFee);
+            plan = engine.reserveWithdrawal(userId, p.getReference(), amount, providerFee);
         } catch (BusinessException e) {
             throw "WITHDRAWAL_IMPOSSIBLE".equals(e.getCode()) ? withdrawalRefused(userId, d.getMethod()) : e;
         }
@@ -215,12 +215,12 @@ public class PayoutService {
         PaymentProviderAdapter.InitResult init;
         try {
             init = provider.initiatePayout(new PaymentProviderAdapter.PayoutRequest(d.getMethod(), p.getReference(),
-                    userId + "-" + idempotencyKey, amount, crypto.decrypt(d.getAccountEncrypted())));
+                    userId + "-" + idempotencyKey, amount, crypto.decrypt(d.getAccountEncrypted()), d.getHolderName()));
         } catch (PaymentProviderAdapter.ProviderException e) {
             throw com.kifaa.payment.service.PaymentService.providerError(e); // annule aussi la réservation
         }
         p.sent(init.providerReference(), now);
-        audit.log(userId, "PAYOUT_REQUESTED", "Payout", p.getId(), "MP=" + amount + " saspayFee=" + saspayFee + " MR="
+        audit.log(userId, "PAYOUT_REQUESTED", "Payout", p.getId(), "MP=" + amount + " providerFee=" + providerFee + " MR="
                 + plan.result().mr() + " debited=" + plan.result().sdDebit() + " scenario=" + plan.result().scenario());
         return p;
     }
@@ -280,13 +280,13 @@ public class PayoutService {
         requireMinimum(amount);
         User u = guard.requireEligible(userId, false);
         String clean = normalizeAccount(method, account);
-        WithdrawalQuote q = quoteFor(userId, method, amount); // moyen couvert, règles actives, grille SASPAY
+        WithdrawalQuote q = quoteFor(userId, method, amount); // moyen couvert, règles actives, tarif Notch Pay
         if (!q.allowed()) {
             throw withdrawalRefused(userId, method);
         }
         String label = switch (method) { case "MTN_MOMO" -> "MTN Mobile Money"; case "ORANGE_MONEY" -> "Orange Money"; default -> "carte"; };
         String detail = "Retrait demandé : " + fcfa(amount) + " vers " + label + " " + maskAccount(clean)
-                + " (commission SASPAY " + fcfa(q.saspayFee()) + ", montant reçu " + fcfa(q.realAmount()) + ", débité de votre solde "
+                + " (commission Notch Pay " + fcfa(q.providerFee()) + ", montant reçu " + fcfa(q.realAmount()) + ", débité de votre solde "
                 + fcfa(q.debited()) + "). Saisissez ce code dans KIFAA pour confirmer."
                 + " Si vous n'êtes pas à l'origine de cette demande, ne communiquez pas ce code et changez votre mot de passe.";
         otp.issue(u, Purpose.PAYOUT_CONFIRMATION, Channel.EMAIL, directContext(method, clean, amount),
@@ -347,6 +347,9 @@ public class PayoutService {
         Outcome outcome = ev.outcome();
         long amount = ev.amount();
         var opt = payouts.lockByProviderReference(ev.providerReference());
+        if (opt.isEmpty() && ev.merchantReference() != null) { // réponse initiale perdue : seule notre référence est connue
+            opt = payouts.lockByProviderReference(ev.merchantReference());
+        }
         if (opt.isEmpty()) {
             return false;
         }
@@ -355,14 +358,16 @@ public class PayoutService {
             return true; // déjà traité : idempotent
         }
         Instant now = Instant.now(clock);
-        if (outcome == Outcome.UNKNOWN || amount != p.getAmount()) {
+        // Frais ajoutés par le prestataire (ADD_ON) : la notification porte le montant envoyé au bénéficiaire (MR), pas MP.
+        long expected = "ADD_ON".equals(ev.feeMode()) && p.getRealAmount() != null ? p.getRealAmount() : p.getAmount();
+        if (outcome == Outcome.UNKNOWN || amount != expected) {
             p.setStatus(Payout.Status.UNKNOWN, now); // jamais de relance aveugle : rapprochement manuel
             audit.log(null, "PAYOUT_UNCERTAIN", "Payout", p.getId(), "outcome=" + outcome + " amount=" + amount);
             return true;
         }
         if (outcome == Outcome.SUCCEEDED) {
             Long actualFee = ev.fee() != null ? ev.fee() : ev.netAmount() != null ? amount - ev.netAmount() : null;
-            p.recordActualSaspayFee(actualFee);
+            p.recordActualProviderFee(actualFee);
             if (p.getRuleVersionId() != null) {
                 boolean mismatch = engine.settleWithdrawal(p.getUserId(), p.getReference(), p.getProviderReference(), providerCode,
                         p.getAmount(), p.getFee(), actualFee);
@@ -382,7 +387,7 @@ public class PayoutService {
                 engine.reverseLegacyWithdrawal(p.getId());
             }
             p.setStatus(Payout.Status.FAILED, now);
-            p.setFailureReason(providers.forCode(providerCode).failureReason(p.getProviderReference()).orElse(null));
+            p.setFailureReason(ev.reason());
             notifier.notify(p.getUserId(), "Retrait échoué / Payout failed",
                     p.getReference() + (p.getFailureReason() == null ? "" : " : motif / reason : " + p.getFailureReason())
                             + ". Le montant débité a été recrédité sur votre solde disponible.");

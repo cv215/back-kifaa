@@ -7,7 +7,7 @@ import java.util.List;
 /**
  * Formules financières de KIFAA (instruction technique du 9 déc. 2026), en Java pur : aucun accès base, testables isolément.
  *
- * <p>Variables : SD solde disponible (visible client) ; SP solde réel après commission SASPAY (administration) ;
+ * <p>Variables : SD solde disponible (visible client) ; SP solde réel après commission Notch Pay (administration) ;
  * CP commission KIFAA ; MP montant de retrait demandé ; MR montant réel retirable ; MT montant de transfert ;
  * p taux de frais de transfert selon le type d'utilisateur.</p>
  *
@@ -41,20 +41,20 @@ public final class FinancialFormulas {
 
     // ------------------------------------------------------------------ dépôt
 
-    public record DepositResult(long sdAfter, long spAfter, long saspayFee, long cp) {
+    public record DepositResult(long sdAfter, long spAfter, long providerFee, long cp) {
     }
 
     /**
-     * Dépôt : SD = SD + montant du dépôt ; SP = SP + montant après commission SASPAY ; CP = 0.
+     * Dépôt : SD = SD + montant du dépôt ; SP = SP + montant après commission Notch Pay ; CP = 0.
      *
      * @param amount montant du dépôt effectué par le client
-     * @param netAfterSaspay montant après soustraction des commissions SASPAY (réellement confirmé par l'agrégateur)
+     * @param netAfterProvider montant après soustraction des commissions Notch Pay (réellement confirmé par l'agrégateur)
      */
-    public static DepositResult deposit(long sd, long sp, long amount, long netAfterSaspay) {
-        if (amount <= 0 || netAfterSaspay < 0 || netAfterSaspay > amount) {
-            throw new IllegalArgumentException("Invalid deposit amounts: amount=" + amount + " net=" + netAfterSaspay);
+    public static DepositResult deposit(long sd, long sp, long amount, long netAfterProvider) {
+        if (amount <= 0 || netAfterProvider < 0 || netAfterProvider > amount) {
+            throw new IllegalArgumentException("Invalid deposit amounts: amount=" + amount + " net=" + netAfterProvider);
         }
-        return new DepositResult(Math.addExact(sd, amount), Math.addExact(sp, netAfterSaspay), amount - netAfterSaspay, 0);
+        return new DepositResult(Math.addExact(sd, amount), Math.addExact(sp, netAfterProvider), amount - netAfterProvider, 0);
     }
 
     // ------------------------------------------------------------------ retrait
@@ -109,28 +109,28 @@ public final class FinancialFormulas {
     }
 
     /**
-     * Plus grand montant de retrait MP (au moins {@code min}) que {@link #withdrawal} accepte, la commission SASPAY
+     * Plus grand montant de retrait MP (au moins {@code min}) que {@link #withdrawal} accepte, la commission Notch Pay
      * dépendant de MP (MR = MP - commission). Mêmes formules que la réservation : le montant annoncé est toujours accepté.
      * Renvoie 0 si aucun montant n'est possible.
      */
-    public static long maxWithdrawal(long sd, long sp, long min, java.util.function.LongUnaryOperator saspayFee, RoundingMode mode) {
+    public static long maxWithdrawal(long sd, long sp, long min, java.util.function.LongUnaryOperator providerFee, RoundingMode mode) {
         if (sd <= 0 || sp <= 0) {
             return 0;
         }
         long hi = sp + sp / 5 + 10_000; // au-delà, MR dépasse forcément SP
         // Cas général (scénario B : il reste un solde) : MR ≤ SP - 1 et SD - (MR + 1 % de SD) ≥ 0, croissant avec MP.
         long partial = largest(min, hi, mp -> {
-            WithdrawalResult r = tryWithdrawal(sd, sp, mp, saspayFee, mode);
+            WithdrawalResult r = tryWithdrawal(sd, sp, mp, providerFee, mode);
             return r != null && !r.refused() && r.scenario() == WithdrawalScenario.B_PARTIAL;
         });
         // Retrait total (scénario C) : MR exactement égal à SP.
         long total = largest(min, hi, mp -> {
-            WithdrawalResult r = tryWithdrawal(sd, sp, mp, saspayFee, mode);
+            WithdrawalResult r = tryWithdrawal(sd, sp, mp, providerFee, mode);
             return r != null && r.mr() <= sp;
         });
-        WithdrawalResult t = total == 0 ? null : tryWithdrawal(sd, sp, total, saspayFee, mode);
+        WithdrawalResult t = total == 0 ? null : tryWithdrawal(sd, sp, total, providerFee, mode);
         long best = t != null && !t.refused() ? Math.max(partial, total) : partial;
-        WithdrawalResult check = best == 0 ? null : tryWithdrawal(sd, sp, best, saspayFee, mode);
+        WithdrawalResult check = best == 0 ? null : tryWithdrawal(sd, sp, best, providerFee, mode);
         return check != null && !check.refused() ? best : 0;
     }
 

@@ -64,7 +64,7 @@ public class Payout {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
-    /** MR : montant réellement retirable (MP - commission SASPAY estimée avant envoi). */
+    /** MR : montant réellement retirable (MP - commission Notch Pay estimée avant envoi). */
     @Column(name = "real_amount")
     private Long realAmount;
 
@@ -76,9 +76,9 @@ public class Payout {
     @Column(name = "kifaa_commission")
     private Long kifaaCommission;
 
-    /** Commission SASPAY réellement appliquée (notification de l'agrégateur). */
-    @Column(name = "actual_saspay_fee")
-    private Long actualSaspayFee;
+    /** Commission Notch Pay réellement appliquée (notification de l'agrégateur). */
+    @Column(name = "actual_provider_fee")
+    private Long actualProviderFee;
 
     @Column(name = "rule_version_id")
     private Long ruleVersionId;
@@ -114,7 +114,7 @@ public class Payout {
         this.updatedAt = now;
     }
 
-    /** Montants du moteur financier, fixés à la réservation (fee = commission SASPAY estimée). */
+    /** Montants du moteur financier, fixés à la réservation (fee = commission Notch Pay estimée). */
     public void applyEngine(long realAmount, long debitedAmount, long kifaaCommission, Long ruleVersionId) {
         this.realAmount = realAmount;
         this.debitedAmount = debitedAmount;
@@ -122,8 +122,8 @@ public class Payout {
         this.ruleVersionId = ruleVersionId;
     }
 
-    public void recordActualSaspayFee(Long fee) {
-        this.actualSaspayFee = fee;
+    public void recordActualProviderFee(Long fee) {
+        this.actualProviderFee = fee;
     }
 
     public boolean awaitingProvider() {
@@ -139,7 +139,7 @@ public class Payout {
     public Long getRealAmount() { return realAmount; }
     public Long getDebitedAmount() { return debitedAmount; }
     public Long getKifaaCommission() { return kifaaCommission; }
-    public Long getActualSaspayFee() { return actualSaspayFee; }
+    public Long getActualProviderFee() { return actualProviderFee; }
     public Long getRuleVersionId() { return ruleVersionId; }
     public String getStatus() { return status; }
     public String getProviderReference() { return providerReference; }

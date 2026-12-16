@@ -58,7 +58,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 /**
  * Moteur financier sur une vraie base MySQL : approbation des règles par le Super Admin, dépôt, retraits (scénarios A, B,
  * C et retenue de 1 %), transferts à 5 %, 4 % et 3,5 %, CP = 1,5 %, SA, refus, idempotence, journal immuable.
- * Commission SASPAY simulée : 1,75 % (environnement de simulation uniquement).
+ * Commission Notch Pay simulée : 1,75 % (environnement de simulation uniquement).
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -268,17 +268,17 @@ class FinancialEngineIT {
 
     @Test
     @Order(2)
-    void depositCreditsSdAndSpAfterSaspayFeeWithoutCommission() {
+    void depositCreditsSdAndSpAfterProviderFeeWithoutCommission() {
         Long u = newUser("depo");
         long sa = engine.administrativeBalance();
         long fees = account("PLATFORM_PROVIDER_FEES:SANDBOX");
         deposit(u, 100_000);
         assertThat(sd(u)).as("SD = montant du dépôt").isEqualTo(100_000);
-        assertThat(sp(u)).as("SP = montant après commission SASPAY (1,75 %)").isEqualTo(98_250);
+        assertThat(sp(u)).as("SP = montant après commission Notch Pay (1,75 %)").isEqualTo(98_250);
         assertThat(engine.administrativeBalance()).as("CP = 0, SA inchangé").isEqualTo(sa);
         assertThat(account("PLATFORM_PROVIDER_FEES:SANDBOX") - fees).isEqualTo(1_750);
         Map<String, Object> op = jdbc.queryForMap("SELECT * FROM financial_operations WHERE operation_type = 'DEPOSIT' AND user_id = ?", u);
-        assertThat(((Number) op.get("saspay_fee")).longValue()).isEqualTo(1_750);
+        assertThat(((Number) op.get("provider_fee")).longValue()).isEqualTo(1_750);
         assertThat(((Number) op.get("sp_after")).longValue()).isEqualTo(98_250);
         assertThat(count("SELECT COUNT(*) FROM financial_operations WHERE operation_type = 'DEPOSIT' AND user_id = ?", u))
                 .as("aucun double crédit").isEqualTo(1L);

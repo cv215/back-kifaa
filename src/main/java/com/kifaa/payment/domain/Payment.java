@@ -55,7 +55,7 @@ public class Payment {
     @Column(nullable = false, updatable = false)
     private long fee;
 
-    /** Commission SASPAY réellement appliquée (lue dans la notification de l'agrégateur). */
+    /** Commission Notch Pay appliquée (communiquée, ou calculée au taux publié). */
     @Column(name = "provider_cost", nullable = false)
     private long providerCost;
 

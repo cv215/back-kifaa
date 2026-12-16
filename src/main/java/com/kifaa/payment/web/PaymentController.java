@@ -1,6 +1,7 @@
 package com.kifaa.payment.web;
 
 import com.kifaa.identityaccess.security.CurrentUser;
+import com.kifaa.payment.provider.NotchPayPaymentProvider;
 import com.kifaa.payment.domain.Payment;
 import com.kifaa.payment.provider.PaymentProviderAdapter.Outcome;
 import com.kifaa.payment.provider.ProviderRegistry;
@@ -59,7 +60,7 @@ public class PaymentController {
     }
 
     public record PaymentView(String reference, String purpose, Long transactionId, String method, long amount, long fee,
-                              long total, String status, String environment, String instructions, String checkoutUrl,
+                              long total, String status, String environment, String instructions, String ussdCode, String checkoutUrl,
                               Instant createdAt, Instant confirmedAt, String failureReason) {
     }
 
@@ -98,7 +99,7 @@ public class PaymentController {
     @ResponseStatus(HttpStatus.CREATED)
     public PaymentView deposit(@RequestHeader("Idempotency-Key") String key, @Valid @RequestBody DepositRequest r) {
         var init = service.deposit(CurrentUser.id(), checkKey(key), r.amount(), r.method(), r.payerPhone());
-        return view(init.payment(), init.instructions());
+        return view(init.payment(), init.instructions(), init.ussdCode());
     }
 
     @PostMapping("/transaction")
@@ -107,7 +108,7 @@ public class PaymentController {
         String idem = checkKey(key);
         pins.verifyPin(CurrentUser.id(), r.pin());
         var init = service.payTransaction(CurrentUser.id(), idem, r.transactionId(), r.method(), r.payerPhone());
-        return view(init.payment(), init.instructions());
+        return view(init.payment(), init.instructions(), init.ussdCode());
     }
 
     @GetMapping
@@ -167,9 +168,15 @@ public class PaymentController {
         return key;
     }
 
+    /** Code de validation toujours rappelé tant que le paiement est en attente (retour sur la page, suivi). */
     static PaymentView view(Payment p, String instructions) {
+        return view(p, instructions, p.isPending() && NotchPayPaymentProvider.CODE.equals(p.getProviderCode())
+                ? NotchPayPaymentProvider.ussdCode(p.getMethod(), null) : null);
+    }
+
+    private static PaymentView view(Payment p, String instructions, String ussdCode) {
         return new PaymentView(p.getReference(), p.getPurpose(), p.getTransactionId(), p.getMethod(), p.getAmount(),
-                p.getFee(), p.expectedTotal(), p.getStatus(), p.getEnvironment(), instructions, p.getCheckoutUrl(), p.getCreatedAt(),
+                p.getFee(), p.expectedTotal(), p.getStatus(), p.getEnvironment(), instructions, ussdCode, p.getCheckoutUrl(), p.getCreatedAt(),
                 p.getConfirmedAt(), p.getFailureReason());
     }
 }

@@ -102,7 +102,7 @@ public class PayoutController {
 
     /**
      * Aperçu d'un retrait (moteur financier) pour une coordonnée enregistrée (destinationId) ou un moyen (retrait direct) :
-     * MP, commission SASPAY, MR, retenue de 1 %, montant débité, solde après, refus éventuel. SP n'est jamais exposé.
+     * MP, commission Notch Pay, MR, retenue de 1 %, montant débité, solde après, refus éventuel. SP n'est jamais exposé.
      */
     @GetMapping("/fee")
     public PayoutService.WithdrawalQuote fee(@RequestParam(required = false) Long destinationId,

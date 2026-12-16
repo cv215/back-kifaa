@@ -59,16 +59,16 @@ class AdminRulesHttpIT {
     @Autowired PayoutService payouts;
     @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
 
-    /** Contrôle d'adresse du webhook par le prestataire : 200 en GET et en POST, même avant l'activation de SasPay. */
+    /** Contrôle d'adresse du webhook par le prestataire : 200 en GET et en POST, même avant l'activation de Notch Pay. */
     @Test
     void webhookAddressCheck() throws Exception {
         mvc.perform(get("/api/v1/payments/webhooks/SANDBOX")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("ready"));
-        mvc.perform(get("/api/v1/payments/webhooks/SASPAY")).andExpect(status().isOk())
+        mvc.perform(get("/api/v1/payments/webhooks/NOTCHPAY")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("inactive"));
-        mvc.perform(post("/api/v1/payments/webhooks/SASPAY").contentType(MediaType.APPLICATION_JSON).content("{}"))
+        mvc.perform(post("/api/v1/payments/webhooks/NOTCHPAY").contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ignored"));
-        mvc.perform(post("/api/v1/payments/webhooks/SASPAY")).andExpect(status().isOk());
+        mvc.perform(post("/api/v1/payments/webhooks/NOTCHPAY")).andExpect(status().isOk());
         // Prestataire actif : une notification non signée reste refusée.
         mvc.perform(post("/api/v1/payments/webhooks/SANDBOX").contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isUnauthorized());

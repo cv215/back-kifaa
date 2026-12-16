@@ -10,7 +10,7 @@ import org.springframework.stereotype.Component;
 /**
  * Registre des adaptateurs actifs dans l'instance courante.
  * Chaque adaptateur décide lui-même s'il est utilisable (SANDBOX : environnement SANDBOX uniquement ;
- * SasPay : configuré, et hôte cohérent avec l'environnement, contrôlé au démarrage).
+ * Notch Pay : configuré, et clés cohérentes avec l'environnement, contrôlées au démarrage).
  * Un moyen de paiement ne peut être couvert que par un seul adaptateur actif.
  */
 @Component
@@ -54,7 +54,7 @@ public class ProviderRegistry {
         return a;
     }
 
-    /** Prestataire branché et configuré (SasPay désactivé = false). */
+    /** Prestataire branché et configuré (Notch Pay désactivé = false). */
     public boolean isActive(String code) {
         return code != null && byCode.containsKey(code);
     }

@@ -137,7 +137,7 @@ public class FinancialRulesController {
         return Map.of("sa", engine.administrativeBalance());
     }
 
-    /** Journal financier immuable (SD/SP avant-après, CP, commissions SASPAY…) : Super Admin uniquement. */
+    /** Journal financier immuable (SD/SP avant-après, CP, commissions Notch Pay…) : Super Admin uniquement. */
     @GetMapping("/operations")
     @PreAuthorize("hasRole('SUPER_ADMIN')")
     public List<Map<String, Object>> operations(@RequestParam(required = false) Long userId,
@@ -153,7 +153,7 @@ public class FinancialRulesController {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("sd", b.sd());
         m.put("sp", b.sp());
-        m.put("uncoveredSaspayFees", b.uncoveredSaspayFees());
+        m.put("uncoveredProviderFees", b.uncoveredProviderFees());
         return m;
     }
 }

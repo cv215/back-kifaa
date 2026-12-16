@@ -79,7 +79,7 @@
                     <environmentVariables>
                         <KIFAA_PROFILE>test</KIFAA_PROFILE>
                         <MAIL_ENABLED>false</MAIL_ENABLED>
-                        <KIFAA_SASPAY_ENABLED>false</KIFAA_SASPAY_ENABLED>
+                        <KIFAA_NOTCHPAY_ENABLED>false</KIFAA_NOTCHPAY_ENABLED>
                     </environmentVariables>
                 </configuration>
             </plugin>
@@ -91,7 +91,7 @@
                     <environmentVariables>
                         <KIFAA_PROFILE>test</KIFAA_PROFILE>
                         <MAIL_ENABLED>false</MAIL_ENABLED>
-                        <KIFAA_SASPAY_ENABLED>false</KIFAA_SASPAY_ENABLED>
+                        <KIFAA_NOTCHPAY_ENABLED>false</KIFAA_NOTCHPAY_ENABLED>
                     </environmentVariables>
                 </configuration>
                 <executions>
