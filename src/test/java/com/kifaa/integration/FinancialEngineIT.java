@@ -465,6 +465,78 @@ class FinancialEngineIT {
         assertThat(third.payment().getReference()).isNotEqualTo(first.payment().getReference());
     }
 
+    @Test
+    @Order(7)
+    void superAdminCreditsAndDebitsAnAccountOnceThroughTheLedger() throws Exception {
+        Long u = newUser("adj");
+        String code = users.findById(u).orElseThrow().getUserCode();
+        String[] t = staffTokens();
+        String admin = t[0];
+        String su = t[1];
+        Instant day = Instant.now().minusSeconds(3600);
+        Map<String, Object> before = engine.platformOverview(day, day);
+        String credit = "{\"direction\":\"CREDIT\",\"amount\":1000,\"reason\":\"Geste commercial\"}";
+
+        // recherche du compte par son nom
+        JsonNode found = call(get("/api/v1/admin/users").param("q", "test adj").header("Authorization", su), 200);
+        boolean listed = false;
+        for (JsonNode n : found.get("content")) { listed |= n.get("userCode").asText().equals(code); }
+        assertThat(listed).as("compte trouvé par son nom").isTrue();
+
+        // un administrateur (non Super Admin) ne peut ni créditer ni voir
+        call(post("/api/v1/admin/finance/users/" + u + "/adjust").header("Authorization", admin).header("Idempotency-Key", "k-adm")
+                .contentType(MediaType.APPLICATION_JSON).content(credit), 403);
+        call(get("/api/v1/admin/finance/adjustments").header("Authorization", admin), 403);
+        // l'utilisateur lui-même non plus
+        assertThat(sd(u)).isZero();
+
+        // crédit de 1 000 FCFA, envoyé deux fois (double clic / connexion coupée) : un seul mouvement
+        JsonNode c1 = call(post("/api/v1/admin/finance/users/" + u + "/adjust").header("Authorization", su).header("Idempotency-Key", "k-1")
+                .contentType(MediaType.APPLICATION_JSON).content(credit), 200);
+        JsonNode c2 = call(post("/api/v1/admin/finance/users/" + u + "/adjust").header("Authorization", su).header("Idempotency-Key", "k-1")
+                .contentType(MediaType.APPLICATION_JSON).content(credit), 200);
+        assertThat(c1.get("availableAfter").asLong()).isEqualTo(1_000);
+        assertThat(c2.get("alreadyDone").asBoolean()).isTrue();
+        assertThat(c2.get("reference").asText()).isEqualTo(c1.get("reference").asText());
+        assertThat(sd(u)).as("crédité une seule fois").isEqualTo(1_000);
+        assertThat(call(get("/api/v1/admin/finance/users/" + u + "/wallet").header("Authorization", su), 200).get("available").asLong())
+                .isEqualTo(1_000);
+
+        // débit de 400 FCFA
+        JsonNode d = call(post("/api/v1/admin/finance/users/" + u + "/adjust").header("Authorization", su).header("Idempotency-Key", "k-2")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"direction\":\"DEBIT\",\"amount\":400,\"reason\":\"Correction\"}"), 200);
+        assertThat(d.get("availableAfter").asLong()).isEqualTo(600);
+        assertThat(sd(u)).isEqualTo(600);
+
+        // débit supérieur au solde : refusé, rien ne bouge
+        call(post("/api/v1/admin/finance/users/" + u + "/adjust").header("Authorization", su).header("Idempotency-Key", "k-3")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"direction\":\"DEBIT\",\"amount\":601,\"reason\":\"Trop\"}"), 422);
+        // motif obligatoire, montant positif
+        call(post("/api/v1/admin/finance/users/" + u + "/adjust").header("Authorization", su).header("Idempotency-Key", "k-4")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"direction\":\"CREDIT\",\"amount\":100,\"reason\":\"\"}"), 400);
+        call(post("/api/v1/admin/finance/users/" + u + "/adjust").header("Authorization", su).header("Idempotency-Key", "k-5")
+                .contentType(MediaType.APPLICATION_JSON).content("{\"direction\":\"CREDIT\",\"amount\":0,\"reason\":\"x\"}"), 400);
+        assertThat(sd(u)).isEqualTo(600);
+
+        // le client voit les deux opérations dans son historique, le Super Admin dans le sien (avec le motif)
+        assertThat(count("SELECT COUNT(*) FROM ledger_journals WHERE journal_type IN ('ADMIN_CREDIT','ADMIN_DEBIT') AND related_reference IN (?, ?)",
+                c1.get("reference").asText(), d.get("reference").asText())).isEqualTo(2L);
+        JsonNode hist = call(get("/api/v1/admin/finance/adjustments").param("userId", String.valueOf(u)).header("Authorization", su), 200);
+        assertThat(hist.size()).isEqualTo(2);
+        assertThat(hist.get(0).get("type").asText()).isEqualTo("ADMIN_DEBIT");
+        assertThat(hist.get(0).get("description").asText()).isEqualTo("Correction");
+        assertThat(hist.get(1).get("description").asText()).isEqualTo("Geste commercial");
+        assertThat(count("SELECT COUNT(*) FROM audit_logs WHERE action IN ('BALANCE_ADMIN_CREDIT','BALANCE_ADMIN_DEBIT') AND entity_id = ?",
+                String.valueOf(u))).isEqualTo(2L);
+
+        // trésorerie : +600 pour les clients, +600 injectés par KIFAA, grand livre équilibré, bénéfices inchangés
+        Map<String, Object> after = engine.platformOverview(day, day);
+        assertThat(n(after, "usersAvailable") - n(before, "usersAvailable")).isEqualTo(600);
+        assertThat(n(after, "adminAdjustments") - n(before, "adminAdjustments")).isEqualTo(600);
+        assertThat(n(after, "profitNet")).isEqualTo(n(before, "profitNet"));
+        assertThat(n(after, "ledgerImbalance")).isZero();
+    }
+
     private static long n(Map<String, Object> m, String k) {
         return ((Number) m.get(k)).longValue();
     }

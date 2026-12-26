@@ -40,7 +40,8 @@ public class AdminUserController {
 
     public record AdminUserView(Long id, String userCode, String email, String phone, String accountType,
                                 String status, Set<String> roles, boolean emailVerified, boolean phoneVerified,
-                                String kycStatus, Instant createdAt, boolean loginBlocked, Instant lockedUntil, Instant lastSeenAt) {
+                                String kycStatus, Instant createdAt, boolean loginBlocked, Instant lockedUntil, Instant lastSeenAt,
+                                String fullName) {
     }
 
     public record RolesRequest(@NotEmpty Set<String> roles) {
@@ -72,10 +73,21 @@ public class AdminUserController {
 
     private final StaffAdminService service;
     private final KycStatusPort kyc;
+    private final com.kifaa.identityaccess.repository.UserProfileRepository profiles;
 
-    public AdminUserController(StaffAdminService service, KycStatusPort kyc) {
+    public AdminUserController(StaffAdminService service, KycStatusPort kyc,
+                               com.kifaa.identityaccess.repository.UserProfileRepository profiles) {
         this.service = service;
         this.kyc = kyc;
+        this.profiles = profiles;
+    }
+
+    private static String fullName(com.kifaa.identityaccess.domain.UserProfile p) {
+        if (p == null) {
+            return null;
+        }
+        String n = ((p.getFirstName() == null ? "" : p.getFirstName()) + " " + (p.getLastName() == null ? "" : p.getLastName())).trim();
+        return n.isEmpty() ? null : n;
     }
 
     @GetMapping("/users")
@@ -84,17 +96,21 @@ public class AdminUserController {
                                              @RequestParam(defaultValue = "0") int page,
                                              @RequestParam(defaultValue = "20") int size) {
         var p = service.search(q, PageRequest.of(page, Math.min(size, 100), Sort.by(Sort.Direction.DESC, "createdAt")));
+        java.util.Map<Long, String> names = new java.util.HashMap<>();
+        profiles.findByUserIdIn(p.getContent().stream().map(User::getId).toList())
+                .forEach(pr -> names.put(pr.getUserId(), fullName(pr)));
         return PageResponse.of(p, u -> new AdminUserView(u.getId(), u.getUserCode(), u.getEmail(), u.getPhone(),
                 u.getAccountType().name(), u.getStatus().name(),
                 u.getRoles().stream().map(Role::getCode).collect(Collectors.toSet()),
                 u.isEmailVerified(), u.isPhoneVerified(), kyc.latestStatus(u.getId()), u.getCreatedAt(),
-                u.isLoginBlocked(), u.getLockedUntil(), u.getLastSeenAt()));
+                u.isLoginBlocked(), u.getLockedUntil(), u.getLastSeenAt(), names.get(u.getId())));
     }
 
     private AdminUserView view(User u) {
         return new AdminUserView(u.getId(), u.getUserCode(), u.getEmail(), u.getPhone(), u.getAccountType().name(),
                 u.getStatus().name(), u.getRoles().stream().map(Role::getCode).collect(Collectors.toSet()), u.isEmailVerified(),
-                u.isPhoneVerified(), null, u.getCreatedAt(), u.isLoginBlocked(), u.getLockedUntil(), u.getLastSeenAt());
+                u.isPhoneVerified(), null, u.getCreatedAt(), u.isLoginBlocked(), u.getLockedUntil(), u.getLastSeenAt(),
+                fullName(profiles.findByUserId(u.getId()).orElse(null)));
     }
 
     /** Fiche d'un membre du personnel : rôles, statut, sessions et appareils récents. */

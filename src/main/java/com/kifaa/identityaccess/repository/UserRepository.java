@@ -37,7 +37,9 @@ public interface UserRepository extends JpaRepository<User, Long> {
     @Query("select count(u) > 0 from User u join u.roles r where r.code = :roleCode")
     boolean existsWithRole(@Param("roleCode") String roleCode);
 
-    @Query("select u from User u where lower(u.email) like :pattern or u.phone like :pattern or upper(u.userCode) like upper(:pattern)")
+    @Query("select u from User u where lower(u.email) like :pattern or u.phone like :pattern or upper(u.userCode) like upper(:pattern)"
+            + " or exists (select p.id from UserProfile p where p.userId = u.id and (lower(concat(coalesce(p.firstName, ''), ' ', coalesce(p.lastName, ''))) like :pattern"
+            + " or lower(concat(coalesce(p.lastName, ''), ' ', coalesce(p.firstName, ''))) like :pattern))")
     Page<User> search(@Param("pattern") String pattern, Pageable pageable);
 
     /** Comptes dont le délai de grâce de suppression est écoulé. */

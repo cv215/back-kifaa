@@ -43,6 +43,10 @@ public class FinancialRulesController {
                                     @Size(max = 2000) String notes) {
     }
 
+    public record AdjustRequest(@NotBlank String direction, @jakarta.validation.constraints.Positive long amount,
+                                @NotBlank @Size(max = 400) String reason) {
+    }
+
     public record RejectRequest(@NotBlank @Size(max = 1000) String reason) {
     }
 
@@ -67,10 +71,16 @@ public class FinancialRulesController {
 
     private final FinancialRuleService rules;
     private final FinancialEngine engine;
+    private final com.kifaa.finance.service.BalanceAdjustmentService adjustments;
+    private final com.kifaa.notification.UserNotifier notifier;
 
-    public FinancialRulesController(FinancialRuleService rules, FinancialEngine engine) {
+    public FinancialRulesController(FinancialRuleService rules, FinancialEngine engine,
+                                    com.kifaa.finance.service.BalanceAdjustmentService adjustments,
+                                    com.kifaa.notification.UserNotifier notifier) {
         this.rules = rules;
         this.engine = engine;
+        this.adjustments = adjustments;
+        this.notifier = notifier;
     }
 
     // ---------- Lecture (règles non confidentielles : administrateurs de la configuration) ----------
@@ -164,5 +174,51 @@ public class FinancialRulesController {
         m.put("sp", b.sp());
         m.put("uncoveredProviderFees", b.uncoveredProviderFees());
         return m;
+    }
+
+    // ---------- Crédit / débit manuel d'un compte (Super Admin uniquement) ----------
+
+    /** Solde disponible d'un compte, pour le formulaire d'ajustement. */
+    @GetMapping("/users/{userId}/wallet")
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    public Map<String, Object> wallet(@PathVariable Long userId) {
+        var b = engine.balances(userId);
+        return Map.of("available", b.sd());
+    }
+
+    /**
+     * Crédite ou débite le solde disponible d'un client (motif obligatoire, en-tête Idempotency-Key : un double envoi
+     * ne produit qu'un seul mouvement). Le client est notifié.
+     */
+    @PostMapping("/users/{userId}/adjust")
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    public Map<String, Object> adjust(@PathVariable Long userId,
+                                      @org.springframework.web.bind.annotation.RequestHeader("Idempotency-Key") String key,
+                                      @Valid @RequestBody AdjustRequest r) {
+        var a = adjustments.adjust(CurrentUser.id(), userId, r.direction(), r.amount(), r.reason(), key);
+        if (!a.alreadyDone()) {
+            boolean credit = a.direction().equals("ADMIN_CREDIT");
+            String amount = String.format(java.util.Locale.FRANCE, "%,d FCFA", a.amount()).replace('\u00a0', ' ').replace('\u202f', ' ');
+            String body = (credit ? "Votre compte KIFAA a été crédité de " : "Votre compte KIFAA a été débité de ") + amount
+                    + " (référence " + a.reference() + "). Motif : " + r.reason().trim() + ". Nouveau solde disponible : "
+                    + String.format(java.util.Locale.FRANCE, "%,d FCFA", a.sdAfter()).replace('\u00a0', ' ').replace('\u202f', ' ') + ".";
+            notifier.notifyAt("/app/wallet", userId, credit ? "Compte crédité" : "Compte débité", body);
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("reference", a.reference());
+        m.put("type", a.direction());
+        m.put("amount", a.amount());
+        m.put("availableBefore", a.sdBefore());
+        m.put("availableAfter", a.sdAfter());
+        m.put("alreadyDone", a.alreadyDone());
+        return m;
+    }
+
+    /** Historique des ajustements manuels (tous comptes, ou un compte). */
+    @GetMapping("/adjustments")
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    public List<Map<String, Object>> adjustmentsHistory(@RequestParam(required = false) Long userId,
+                                                        @RequestParam(defaultValue = "50") int limit) {
+        return adjustments.recent(userId, limit);
     }
 }

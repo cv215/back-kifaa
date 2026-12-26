@@ -136,6 +136,7 @@ public class FinancialEngine {
         m.put("depositsToday", flow("payments", "purpose = 'DEPOSIT' AND status = 'CONFIRMED' AND confirmed_at >= ?", dayStart));
         m.put("depositsMonth", flow("payments", "purpose = 'DEPOSIT' AND status = 'CONFIRMED' AND confirmed_at >= ?", monthStart));
         m.put("payoutsMonth", flow("payouts", "status = 'CONFIRMED' AND created_at >= ?", monthStart));
+        m.put("adminAdjustments", ledger.totalOfKind(AccountKind.PLATFORM_ADJUSTMENTS));
         m.put("ledgerImbalance", ledger.globalImbalance());
         return m;
     }
@@ -144,6 +145,57 @@ public class FinancialEngine {
         Map<String, Object> r = jdbc.queryForMap("SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS total FROM " + table
                 + " WHERE environment = ? AND " + where, env.financial(), java.sql.Timestamp.from(since));
         return Map.of("count", ((Number) r.get("n")).longValue(), "amount", ((Number) r.get("total")).longValue());
+    }
+
+    // ================================================================== ajustement manuel (Super Admin)
+
+    public record Adjustment(String reference, String direction, long amount, long sdBefore, long sdAfter, boolean alreadyDone) {
+    }
+
+    /**
+     * Crédit ou débit manuel du solde disponible (SD) d'un client par le Super Admin. Contrepartie : PLATFORM_ADJUSTMENTS,
+     * le grand livre reste équilibré. Un débit ne peut jamais rendre le solde négatif. Rejouer la même référence ne
+     * produit aucun second mouvement.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Adjustment adminAdjust(Long userId, String reference, boolean credit, long amount, String reason, Long actorId) {
+        if (amount <= 0) {
+            throw BusinessException.unprocessable("INVALID_AMOUNT", "Amount must be positive");
+        }
+        String type = credit ? "ADMIN_CREDIT" : "ADMIN_DEBIT";
+        long unc = lockState(userId);
+        long sd = ledger.lockedUserBalance(userId, AccountKind.USER_AVAILABLE);
+        String key = "admin-adjust:" + reference;
+        if (ledger.isPosted(key)) {
+            return new Adjustment(reference, type, amount, sd, sd, true);
+        }
+        String user = ledger.userAccount(userId, AccountKind.USER_AVAILABLE);
+        String adj = ledger.platformAdjustmentsAccount();
+        JournalDraft d = new JournalDraft(type, key, (credit ? "Crédit KIFAA " : "Débit KIFAA ") + reference + " : " + reason);
+        if (credit) {
+            d.debit(adj, amount).credit(user, amount);
+        } else {
+            if (amount > sd) {
+                throw BusinessException.unprocessable("ADJUST_INSUFFICIENT_BALANCE", "Balance too low for this debit");
+            }
+            d.debit(user, amount).credit(adj, amount);
+        }
+        LedgerService.PostResult r = ledger.post(d, null, reference, actorId);
+        if (r.alreadyPosted()) {
+            return new Adjustment(reference, type, amount, sd, sd, true);
+        }
+        long sdAfter = credit ? sd + amount : sd - amount;
+        long uncAfter = Math.min(unc, sdAfter);
+        setUncovered(userId, uncAfter);
+        Map<String, Object> op = base(type, reference, null, userId, amount, null);
+        op.put(credit ? "credited_amount" : "debited_amount", amount);
+        op.put("sd_before", sd);
+        op.put("sd_after", sdAfter);
+        op.put("sp_before", sd - unc);
+        op.put("sp_after", sdAfter - uncAfter);
+        op.put("status", "COMPLETED");
+        record(op);
+        return new Adjustment(reference, type, amount, sd, sdAfter, false);
     }
 
     // ================================================================== dépôt

@@ -85,6 +85,12 @@ public class LedgerService {
         return code;
     }
 
+    public String platformAdjustmentsAccount() {
+        String code = LedgerAccount.systemCode(AccountKind.PLATFORM_ADJUSTMENTS, null, env.financial());
+        provisioner.ensure(code, null, AccountKind.PLATFORM_ADJUSTMENTS, env.financial());
+        return code;
+    }
+
     /** Solde d'un compte utilisateur lu SOUS VERROU (le moteur financier calcule à partir d'un SD figé). */
     @Transactional(propagation = Propagation.MANDATORY)
     public long lockedUserBalance(Long userId, AccountKind kind) {
@@ -128,7 +134,7 @@ public class LedgerService {
             delta.merge(l.accountCode(), increases ? l.amount() : -l.amount(), Long::sum);
         }
         for (var e : delta.entrySet()) {
-            if (e.getValue() < 0) {
+            if (e.getValue() < 0 && !byCode.get(e.getKey()).getAccountKind().mayBeNegative()) {
                 long current = balance(byCode.get(e.getKey()));
                 if (current + e.getValue() < 0) {
                     throw BusinessException.unprocessable("INSUFFICIENT_FUNDS", "Insufficient balance");
@@ -179,6 +185,10 @@ public class LedgerService {
     @Transactional(readOnly = true)
     public long userBalance(Long userId, AccountKind kind) {
         return balanceOf(LedgerAccount.userCode(userId, kind, env.financial()));
+    }
+
+    public boolean isPosted(String idempotencyKey) {
+        return journals.findByIdempotencyKey(idempotencyKey).isPresent();
     }
 
     public Long postedJournalId(String idempotencyKey) {
