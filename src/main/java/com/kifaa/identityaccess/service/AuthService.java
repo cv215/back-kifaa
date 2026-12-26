@@ -115,7 +115,7 @@ public class AuthService {
         u.acceptTerms(com.kifaa.legal.LegalProperties.TERMS_VERSION, now);   // preuve du consentement (loi 2010/021, art. 26)
         users.save(u);
         profiles.save(new UserProfile(u.getId(), r.firstName().trim(), r.lastName().trim(), r.country(),
-                r.city().trim(), r.preferredLanguage() == null ? "fr" : r.preferredLanguage(), now));
+                r.city() == null ? "" : r.city().trim(), r.preferredLanguage() == null ? "fr" : r.preferredLanguage(), now));
         if (r.accountType() == AccountType.BUSINESS) {
             businessProfiles.save(new BusinessProfile(u.getId(), r.companyName().trim(), now));
         }

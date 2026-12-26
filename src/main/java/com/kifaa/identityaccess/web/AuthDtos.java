@@ -22,7 +22,7 @@ public final class AuthDtos {
             @NotBlank @Size(max = 100) String lastName,
             @NotBlank @Pattern(regexp = "^\\+?[0-9]{8,15}$", message = "invalid phone") String phone,
             @NotBlank @Pattern(regexp = "^[A-Z]{2}$", message = "ISO country code expected") String country,
-            @NotBlank @Size(max = 100) String city,
+            /** Facultative à l'inscription (complétée ensuite dans le profil). */ @Size(max = 100) String city,
             @NotBlank @Email @Size(max = 190) String email,
             @NotBlank @Pattern(regexp = PASSWORD_REGEX, message = "weak password") String password,
             @Pattern(regexp = "^(fr|en)$") String preferredLanguage,

@@ -97,8 +97,8 @@ public class PaymentService {
     }
 
     /**
-     * Dépôt (moteur financier) : le client paie exactement le montant saisi ; à la confirmation de Notch Pay, SD reçoit ce
-     * montant et SP le montant réellement reçu après commission Notch Pay (communiquée, ou calculée au taux publié) ; CP = 0.
+     * Dépôt (moteur financier) : le client paie exactement le montant saisi ; à la confirmation de SasPay, SD reçoit ce
+     * montant et SP le montant réellement reçu après commission SasPay (lue dans la notification) ; CP = 0.
      * Refusé tant qu'aucune version des règles financières n'a été approuvée et activée par le Super Admin.
      */
     @Transactional
@@ -230,14 +230,15 @@ public class PaymentService {
         }
         if (ev.outcome() == Outcome.FAILED) {
             p.setStatus(Payment.Status.FAILED, now);
-            String reason = ev.reason();
+            String reason = ev.reason() != null ? ev.reason()
+                    : providers.forCode(providerCode).failureReason(p.getProviderReference()).orElse(null);
             p.setFailureReason(reason);
             audit.log(null, "PAYMENT_FAILED", "Payment", p.getId(), reason);
             notifier.notify(p.getUserId(), "Paiement échoué / Payment failed",
                     p.getReference() + (reason == null ? "" : " : " + reason));
             return;
         }
-        // Montant réellement reçu après commission : communiqué par le prestataire ou, à défaut (Notch Pay), calculé au taux publié.
+        // Montant réellement reçu après commission SasPay : lu dans la notification, jamais estimé.
         Long net = netReceived(p, ev);
         if (net == null) {
             p.setStatus(Payment.Status.UNKNOWN, now);

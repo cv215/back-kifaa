@@ -1,7 +1,8 @@
 package com.kifaa.payment.web;
 
 import com.kifaa.identityaccess.security.CurrentUser;
-import com.kifaa.payment.provider.NotchPayPaymentProvider;
+import com.kifaa.payment.provider.SasPayPaymentProvider;
+import com.kifaa.payment.provider.UssdCodes;
 import com.kifaa.payment.domain.Payment;
 import com.kifaa.payment.provider.PaymentProviderAdapter.Outcome;
 import com.kifaa.payment.provider.ProviderRegistry;
@@ -170,8 +171,8 @@ public class PaymentController {
 
     /** Code de validation toujours rappelé tant que le paiement est en attente (retour sur la page, suivi). */
     static PaymentView view(Payment p, String instructions) {
-        return view(p, instructions, p.isPending() && NotchPayPaymentProvider.CODE.equals(p.getProviderCode())
-                ? NotchPayPaymentProvider.ussdCode(p.getMethod(), null) : null);
+        return view(p, instructions, p.isPending() && SasPayPaymentProvider.CODE.equals(p.getProviderCode())
+                && p.getCheckoutUrl() == null ? UssdCodes.forMethod(p.getMethod()) : null);
     }
 
     private static PaymentView view(Payment p, String instructions, String ussdCode) {

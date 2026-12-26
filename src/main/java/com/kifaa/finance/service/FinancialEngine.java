@@ -28,7 +28,7 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <ul>
  *   <li>SD = compte USER_AVAILABLE du grand livre (visible par le client) ;</li>
- *   <li>SP = SD - frais Notch Pay non recouvrés (table user_financial_states ; administration autorisée uniquement) ;</li>
+ *   <li>SP = SD - frais SasPay non recouvrés (table user_financial_states ; administration autorisée uniquement) ;</li>
  *   <li>CP = commission KIFAA, créditée au compte PLATFORM_COMMISSION ;</li>
  *   <li>SA = solde du compte PLATFORM_COMMISSION (Super Admin uniquement).</li>
  * </ul>
@@ -99,11 +99,11 @@ public class FinancialEngine {
     // ================================================================== dépôt
 
     /**
-     * Dépôt confirmé par l'agrégateur : SD += montant du dépôt ; SP += montant après commission Notch Pay ; CP = 0 ; SA inchangé.
+     * Dépôt confirmé par l'agrégateur : SD += montant du dépôt ; SP += montant après commission SasPay ; CP = 0 ; SA inchangé.
      *
      * @param amount        montant du dépôt (crédité sur SD)
      * @param providerTotal montant encaissé par le prestataire pour ce paiement (montant + éventuels anciens frais client)
-     * @param netReceived   montant réellement reçu par KIFAA après commission Notch Pay (notification)
+     * @param netReceived   montant réellement reçu par KIFAA après commission SasPay (notification)
      * @param legacyClientFee frais facturés au client par l'ancien système (0 pour tout dépôt créé avec le moteur)
      */
     @Transactional(propagation = Propagation.MANDATORY)
@@ -138,14 +138,14 @@ public class FinancialEngine {
         record(op);
     }
 
-    /** Commission Notch Pay prélevée sur le paiement d'une transaction sécurisée : charge de KIFAA, soldes clients inchangés. */
+    /** Commission SasPay prélevée sur le paiement d'une transaction sécurisée : charge de KIFAA, soldes clients inchangés. */
     @Transactional(propagation = Propagation.MANDATORY)
     public void transactionPaymentFee(Long userId, String reference, String providerReference, String providerCode, long amount,
                                       long providerFee) {
         if (providerFee <= 0) {
             return;
         }
-        ledger.post(new JournalDraft("PROVIDER_FEE", "provider-fee:" + reference, "Notch Pay fee on " + reference)
+        ledger.post(new JournalDraft("PROVIDER_FEE", "provider-fee:" + reference, "SasPay fee on " + reference)
                 .debit(ledger.platformProviderFeesAccount(), providerFee)
                 .credit(ledger.providerClearingAccount(providerCode), providerFee), null, reference, null);
         Balances b = balances(userId);
@@ -195,8 +195,8 @@ public class FinancialEngine {
             throw BusinessException.unprocessable("WITHDRAWAL_IMPOSSIBLE",
                     "Your available balance does not allow this withdrawal. Enter a lower amount.");
         }
-        // SD baisse de sdDebit ; MP part chez Notch Pay ; CP au solde administratif ; le reste (1/100 × SD - CP - commission
-        // Notch Pay du retrait) régularise les frais Notch Pay pris en charge par KIFAA.
+        // SD baisse de sdDebit ; MP part chez SasPay ; CP au solde administratif ; le reste (1/100 × SD - CP - commission
+        // SasPay du retrait) régularise les frais SasPay pris en charge par KIFAA.
         long toFees = r.sdDebit() - mp - r.cp();
         JournalDraft j = new JournalDraft("PAYOUT_RESERVATION", "payout-reserve:" + reference, "Payout " + reference)
                 .debit(ledger.userAccount(userId, AccountKind.USER_AVAILABLE), r.sdDebit())
@@ -228,7 +228,7 @@ public class FinancialEngine {
         return new WithdrawalPlan(mp, providerFee, r, sd, sp, v);
     }
 
-    /** Décaissement confirmé par Notch Pay : MP quitte le compte prestataire ; écart de commission signalé, jamais corrigé en silence. */
+    /** Décaissement confirmé par SasPay : MP quitte le compte prestataire ; écart de commission signalé, jamais corrigé en silence. */
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean settleWithdrawal(Long userId, String reference, String providerReference, String providerCode, long mp,
                                     long estimatedFee, Long actualFee) {
@@ -381,7 +381,7 @@ public class FinancialEngine {
 
     // ================================================================== outils
 
-    /** MR = MP - commission Notch Pay (le bénéficiaire reçoit MP moins la commission). */
+    /** MR = MP - commission SasPay (le bénéficiaire reçoit MP moins la commission). */
     static long mr(long mp, long providerFee) {
         long mr = mp - providerFee;
         if (providerFee < 0 || mr <= 0) {
@@ -390,7 +390,7 @@ public class FinancialEngine {
         return mr;
     }
 
-    /** Crée au besoin puis verrouille l'état réel du compte ; renvoie les frais Notch Pay non recouvrés. */
+    /** Crée au besoin puis verrouille l'état réel du compte ; renvoie les frais SasPay non recouvrés. */
     private long lockState(Long userId) {
         jdbc.update("INSERT IGNORE INTO user_financial_states (user_id, uncovered_provider_fees, updated_at) VALUES (?, 0, UTC_TIMESTAMP(6))", userId);
         Long v = jdbc.queryForObject("SELECT uncovered_provider_fees FROM user_financial_states WHERE user_id = ? FOR UPDATE", Long.class, userId);

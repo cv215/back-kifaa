@@ -64,7 +64,7 @@ public class Payout {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
-    /** MR : montant réellement retirable (MP - commission Notch Pay estimée avant envoi). */
+    /** MR : montant réellement retirable (MP - commission SasPay estimée avant envoi). */
     @Column(name = "real_amount")
     private Long realAmount;
 
@@ -76,7 +76,7 @@ public class Payout {
     @Column(name = "kifaa_commission")
     private Long kifaaCommission;
 
-    /** Commission Notch Pay réellement appliquée (notification de l'agrégateur). */
+    /** Commission SasPay réellement appliquée (notification de l'agrégateur). */
     @Column(name = "actual_provider_fee")
     private Long actualProviderFee;
 
@@ -114,7 +114,7 @@ public class Payout {
         this.updatedAt = now;
     }
 
-    /** Montants du moteur financier, fixés à la réservation (fee = commission Notch Pay estimée). */
+    /** Montants du moteur financier, fixés à la réservation (fee = commission SasPay estimée). */
     public void applyEngine(long realAmount, long debitedAmount, long kifaaCommission, Long ruleVersionId) {
         this.realAmount = realAmount;
         this.debitedAmount = debitedAmount;

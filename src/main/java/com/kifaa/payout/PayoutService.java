@@ -36,7 +36,7 @@ public class PayoutService {
             java.util.Set.of("MTN_MOMO", "ORANGE_MONEY", "BANK_TRANSFER", "CARD", "SANDBOX");
 
     /** Montant minimal d'un retrait, en FCFA. */
-    public static final long MIN_AMOUNT = 2_000;
+    public static final long MIN_AMOUNT = 5_000;
 
 
     private final PayoutRepository payouts;
@@ -132,7 +132,7 @@ public class PayoutService {
     // ---------- Retrait ----------
 
     /**
-     * Aperçu d'un retrait pour le client (aucun solde modifié). SP n'est jamais exposé : seuls MP, la commission Notch Pay
+     * Aperçu d'un retrait pour le client (aucun solde modifié). SP n'est jamais exposé : seuls MP, la commission SasPay
      * estimée, MR, la retenue de 1 % de SD, le montant débité de SD, SD après et le motif d'un éventuel refus.
      */
     public record WithdrawalQuote(long amount, long providerFee, long realAmount, long onePercent, long debited, long balanceAfter,
@@ -153,7 +153,7 @@ public class PayoutService {
                 maxWithdrawal(userId, method));
     }
 
-    /** Plus grand retrait possible maintenant par ce moyen (commission Notch Pay comprise) ; 0 si aucun. */
+    /** Plus grand retrait possible maintenant par ce moyen (commission SasPay comprise) ; 0 si aucun. */
     private long maxWithdrawal(Long userId, String method) {
         return engine.maxWithdrawal(userId, MIN_AMOUNT, mp -> providerPayoutFee(method, mp));
     }
@@ -170,7 +170,7 @@ public class PayoutService {
     }
 
     /**
-     * Commission Notch Pay du décaissement, calculée au taux publié (réglable) :
+     * Commission SasPay du décaissement, calculée au taux publié (réglable) :
      * Sans tarif connu, le retrait est refusé.
      */
     private long providerPayoutFee(String method, long amount) {
@@ -202,7 +202,7 @@ public class PayoutService {
         PaymentProviderAdapter provider = providers.forMethod(d.getMethod());
         long providerFee = providerPayoutFee(d.getMethod(), amount);
         Instant now = Instant.now(clock);
-        // MP couvre l'envoi et la commission de Notch Pay : le bénéficiaire reçoit MR = MP - commission.
+        // MP couvre l'envoi et la commission de SasPay : le bénéficiaire reçoit MR = MP - commission.
         Payout p = payouts.save(new Payout("PO-" + Hashing.alnumCode(12), idempotencyKey, userId, destinationId, amount, providerFee,
                 env.financial(), now));
         WithdrawalPlan plan;
@@ -280,13 +280,13 @@ public class PayoutService {
         requireMinimum(amount);
         User u = guard.requireEligible(userId, false);
         String clean = normalizeAccount(method, account);
-        WithdrawalQuote q = quoteFor(userId, method, amount); // moyen couvert, règles actives, tarif Notch Pay
+        WithdrawalQuote q = quoteFor(userId, method, amount); // moyen couvert, règles actives, grille SasPay
         if (!q.allowed()) {
             throw withdrawalRefused(userId, method);
         }
         String label = switch (method) { case "MTN_MOMO" -> "MTN Mobile Money"; case "ORANGE_MONEY" -> "Orange Money"; default -> "carte"; };
         String detail = "Retrait demandé : " + fcfa(amount) + " vers " + label + " " + maskAccount(clean)
-                + " (commission Notch Pay " + fcfa(q.providerFee()) + ", montant reçu " + fcfa(q.realAmount()) + ", débité de votre solde "
+                + " (commission SasPay " + fcfa(q.providerFee()) + ", montant reçu " + fcfa(q.realAmount()) + ", débité de votre solde "
                 + fcfa(q.debited()) + "). Saisissez ce code dans KIFAA pour confirmer."
                 + " Si vous n'êtes pas à l'origine de cette demande, ne communiquez pas ce code et changez votre mot de passe.";
         otp.issue(u, Purpose.PAYOUT_CONFIRMATION, Channel.EMAIL, directContext(method, clean, amount),
@@ -387,7 +387,8 @@ public class PayoutService {
                 engine.reverseLegacyWithdrawal(p.getId());
             }
             p.setStatus(Payout.Status.FAILED, now);
-            p.setFailureReason(ev.reason());
+            p.setFailureReason(ev.reason() != null ? ev.reason()
+                    : providers.forCode(providerCode).failureReason(p.getProviderReference()).orElse(null));
             notifier.notify(p.getUserId(), "Retrait échoué / Payout failed",
                     p.getReference() + (p.getFailureReason() == null ? "" : " : motif / reason : " + p.getFailureReason())
                             + ". Le montant débité a été recrédité sur votre solde disponible.");

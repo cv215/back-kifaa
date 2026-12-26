@@ -7,7 +7,7 @@ import java.util.Set;
  * Contrat d'intégration d'un prestataire de paiement agréé (MTN MoMo, Orange Money, banque, cartes).
  * Les API réelles ne sont PAS inventées : chaque prestataire retenu (D16) fait l'objet d'un adaptateur
  * écrit à partir de sa documentation officielle et testé dans son environnement de test.
- * Un agrégateur (ex. Notch Pay) peut couvrir plusieurs moyens de paiement.
+ * Un agrégateur (ex. SasPay) peut couvrir plusieurs moyens de paiement.
  */
 public interface PaymentProviderAdapter {
 
@@ -36,7 +36,7 @@ public interface PaymentProviderAdapter {
     /** Vérifie la signature de la notification et l'interprète. Lève une exception si la signature est invalide. */
     ProviderEvent verifyAndParse(Map<String, String> headers, String rawBody);
 
-    /** Payeur : coordonnées exigées par certains prestataires (Notch Pay : nom, prénom, email, téléphone). */
+    /** Payeur : coordonnées exigées par certains prestataires (SasPay : nom, prénom, email, téléphone). */
     record Payer(String phone, String email, String firstName, String lastName) {
     }
 
@@ -68,6 +68,11 @@ public interface PaymentProviderAdapter {
 
     /** Nature de l'opération dont on demande le statut au prestataire. */
     enum Kind { COLLECTION, PAYOUT }
+
+    /** Motif d'échec d'une opération, tel que le prestataire le donne (texte lisible), ou vide. */
+    default java.util.Optional<String> failureReason(String providerReference) {
+        return java.util.Optional.empty();
+    }
 
     /**
      * Statut réel d'une opération, demandé au prestataire (filet de sécurité si une notification se perd).

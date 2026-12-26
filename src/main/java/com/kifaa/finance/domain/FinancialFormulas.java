@@ -7,7 +7,7 @@ import java.util.List;
 /**
  * Formules financières de KIFAA (instruction technique du 9 déc. 2026), en Java pur : aucun accès base, testables isolément.
  *
- * <p>Variables : SD solde disponible (visible client) ; SP solde réel après commission Notch Pay (administration) ;
+ * <p>Variables : SD solde disponible (visible client) ; SP solde réel après commission SasPay (administration) ;
  * CP commission KIFAA ; MP montant de retrait demandé ; MR montant réel retirable ; MT montant de transfert ;
  * p taux de frais de transfert selon le type d'utilisateur.</p>
  *
@@ -45,10 +45,10 @@ public final class FinancialFormulas {
     }
 
     /**
-     * Dépôt : SD = SD + montant du dépôt ; SP = SP + montant après commission Notch Pay ; CP = 0.
+     * Dépôt : SD = SD + montant du dépôt ; SP = SP + montant après commission SasPay ; CP = 0.
      *
      * @param amount montant du dépôt effectué par le client
-     * @param netAfterProvider montant après soustraction des commissions Notch Pay (réellement confirmé par l'agrégateur)
+     * @param netAfterProvider montant après soustraction des commissions SasPay (réellement confirmé par l'agrégateur)
      */
     public static DepositResult deposit(long sd, long sp, long amount, long netAfterProvider) {
         if (amount <= 0 || netAfterProvider < 0 || netAfterProvider > amount) {
@@ -109,7 +109,7 @@ public final class FinancialFormulas {
     }
 
     /**
-     * Plus grand montant de retrait MP (au moins {@code min}) que {@link #withdrawal} accepte, la commission Notch Pay
+     * Plus grand montant de retrait MP (au moins {@code min}) que {@link #withdrawal} accepte, la commission SasPay
      * dépendant de MP (MR = MP - commission). Mêmes formules que la réservation : le montant annoncé est toujours accepté.
      * Renvoie 0 si aucun montant n'est possible.
      */

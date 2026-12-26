@@ -55,7 +55,7 @@ class FinancialFormulasTest {
 
     @Test
     void withdrawalScenarioB_generatesCommissionWhenSpExceedsSd() {
-        // SD = 200 000 ; SP = 200 000 (aucun frais Notch Pay non recouvré) ; MR = 50 000
+        // SD = 200 000 ; SP = 200 000 (aucun frais SasPay non recouvré) ; MR = 50 000
         var w = FinancialFormulas.withdrawal(200_000, 200_000, 50_000, R);
         assertThat(w.onePercentOfSd()).isEqualTo(2_000);
         assertThat(w.sdAfter()).isEqualTo(148_000);
