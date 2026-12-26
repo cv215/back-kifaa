@@ -431,4 +431,41 @@ class FinancialEngineIT {
         assertThat(ledger.globalImbalance()).isZero();
         assertThat(ledger.userBalance(client, AccountKind.USER_AVAILABLE)).isEqualTo(sd(client));
     }
+    // ------------------------------------------------------------------ double envoi et trésorerie
+
+    @Test
+    @Order(6)
+    void repeatedDepositIsCreatedOnceAndTreasuryFollowsTheLedger() {
+        Long u = newUser("dup");
+        Instant day = Instant.now().minusSeconds(3600);
+        Map<String, Object> before = engine.platformOverview(day, day);
+
+        // connexion coupée / page rechargée : la même demande revient avec une autre clé
+        var first = payments.deposit(u, "dep-" + UUID.randomUUID(), 5_000, "SANDBOX", null);
+        var second = payments.deposit(u, "dep-" + UUID.randomUUID(), 5_000, "SANDBOX", null);
+        assertThat(second.payment().getReference()).isEqualTo(first.payment().getReference());
+        assertThat(count("SELECT COUNT(*) FROM payments WHERE user_id = ?", u)).as("un seul dépôt créé").isEqualTo(1L);
+
+        payments.simulate(u, first.payment().getReference(), Outcome.SUCCEEDED);
+        payments.simulate(u, first.payment().getReference(), Outcome.SUCCEEDED); // notification rejouée
+        assertThat(sd(u)).as("crédité une seule fois").isEqualTo(5_000);
+
+        Map<String, Object> after = engine.platformOverview(day, day);
+        assertThat(n(after, "usersTotal") - n(before, "usersTotal")).isEqualTo(5_000);
+        assertThat(n(after, "usersAvailable") - n(before, "usersAvailable")).isEqualTo(5_000);
+        @SuppressWarnings("unchecked") Map<String, Long> depA = (Map<String, Long>) after.get("depositsToday");
+        @SuppressWarnings("unchecked") Map<String, Long> depB = (Map<String, Long>) before.get("depositsToday");
+        assertThat(depA.get("count") - depB.get("count")).isEqualTo(1L);
+        assertThat(depA.get("amount") - depB.get("amount")).isEqualTo(5_000L);
+        assertThat(n(after, "providerHeld") - n(before, "providerHeld")).as("net reçu chez le prestataire").isBetween(4_800L, 5_000L);
+        assertThat(n(after, "ledgerImbalance")).isZero();
+
+        // une fois le premier confirmé, un nouveau dépôt du même montant est bien un nouveau dépôt
+        var third = payments.deposit(u, "dep-" + UUID.randomUUID(), 5_000, "SANDBOX", null);
+        assertThat(third.payment().getReference()).isNotEqualTo(first.payment().getReference());
+    }
+
+    private static long n(Map<String, Object> m, String k) {
+        return ((Number) m.get(k)).longValue();
+    }
 }

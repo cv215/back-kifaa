@@ -186,6 +186,20 @@ public class LedgerService {
                 .orElseThrow(() -> new IllegalStateException("No journal for key " + idempotencyKey));
     }
 
+    /** Solde cumulé de tous les comptes d'un type (selon leur sens normal), environnement courant. */
+    @Transactional(readOnly = true)
+    public long totalOfKind(AccountKind kind) {
+        long cmd = entries.creditMinusDebitByKind(kind, env.financial());
+        return kind.normalSide() == AccountKind.NormalSide.CREDIT ? cmd : -cmd;
+    }
+
+    /** Variation, depuis {@code since}, du solde cumulé des comptes d'un type. */
+    @Transactional(readOnly = true)
+    public long totalOfKindSince(AccountKind kind, Instant since) {
+        long cmd = entries.creditMinusDebitByKindSince(kind, env.financial(), since);
+        return kind.normalSide() == AccountKind.NormalSide.CREDIT ? cmd : -cmd;
+    }
+
     @Transactional(readOnly = true)
     public long globalImbalance() {
         return entries.globalImbalance();

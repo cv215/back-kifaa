@@ -21,6 +21,12 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
 
     Optional<Payment> findByReference(String reference);
 
+    /** Dépôt identique (même montant, même moyen) encore en attente : une seconde demande le réutilise. */
+    @Query("select p from Payment p where p.userId = :user and p.purpose = 'DEPOSIT' and p.status = 'PENDING'"
+            + " and p.amount = :amount and p.method = :method and p.createdAt >= :since order by p.createdAt desc")
+    List<Payment> recentPendingDeposits(@Param("user") Long user, @Param("amount") long amount, @Param("method") String method,
+                                        @Param("since") java.time.Instant since);
+
     boolean existsByProviderCodeAndProviderReference(String providerCode, String providerReference);
 
     /** Paiements non confirmés d'un prestataire créés dans une fenêtre : candidats à un rattachement. */

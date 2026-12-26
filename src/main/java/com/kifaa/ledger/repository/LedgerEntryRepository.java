@@ -21,4 +21,17 @@ public interface LedgerEntryRepository extends JpaRepository<LedgerEntry, Long> 
     /** Contrôle global : tous journaux confondus, total débits - total crédits doit valoir 0. */
     @Query("select coalesce(sum(case when e.direction = 'DEBIT' then e.amount else -e.amount end), 0) from LedgerEntry e")
     long globalImbalance();
+
+    /** Crédits moins débits de tous les comptes d'un type, dans un environnement (LIVE / SANDBOX). */
+    @Query("select coalesce(sum(case when e.direction = 'CREDIT' then e.amount else -e.amount end), 0)"
+            + " from LedgerEntry e, com.kifaa.ledger.domain.LedgerAccount a"
+            + " where e.accountId = a.id and a.accountKind = :kind and a.environment = :env")
+    long creditMinusDebitByKind(@Param("kind") com.kifaa.ledger.domain.AccountKind kind, @Param("env") String env);
+
+    /** Idem, limité aux écritures passées depuis {@code since}. */
+    @Query("select coalesce(sum(case when e.direction = 'CREDIT' then e.amount else -e.amount end), 0)"
+            + " from LedgerEntry e, com.kifaa.ledger.domain.LedgerAccount a"
+            + " where e.accountId = a.id and a.accountKind = :kind and a.environment = :env and e.createdAt >= :since")
+    long creditMinusDebitByKindSince(@Param("kind") com.kifaa.ledger.domain.AccountKind kind, @Param("env") String env,
+                                     @Param("since") java.time.Instant since);
 }

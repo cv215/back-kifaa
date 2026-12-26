@@ -96,6 +96,56 @@ public class FinancialEngine {
         return ledger.balanceOf("PLATFORM_COMMISSION:" + env.financial());
     }
 
+    // ================================================================== vue d'ensemble (Super Admin)
+
+    /**
+     * Argent de la plateforme, lu dans le grand livre (jamais estimé) :
+     * - fonds des utilisateurs (disponible, bloqué en séquestre, retraits en cours, parrainage) : ce que KIFAA doit ;
+     * - fonds chez le prestataire (compte de compensation SasPay) ;
+     * - bénéfices : commissions KIFAA (SA), frais de transfert à affecter, frais prestataire pris en charge, résultat net.
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Object> platformOverview(java.time.Instant dayStart, java.time.Instant monthStart) {
+        Map<String, Object> m = new java.util.LinkedHashMap<>();
+        long available = ledger.totalOfKind(AccountKind.USER_AVAILABLE);
+        long blocked = ledger.totalOfKind(AccountKind.USER_BLOCKED);
+        long pendingPayout = ledger.totalOfKind(AccountKind.USER_PENDING_PAYOUT);
+        long referral = ledger.totalOfKind(AccountKind.USER_REFERRAL);
+        long commission = ledger.totalOfKind(AccountKind.PLATFORM_COMMISSION);
+        long transferFees = ledger.totalOfKind(AccountKind.PLATFORM_TRANSFER_FEES);
+        long providerFees = ledger.totalOfKind(AccountKind.PLATFORM_PROVIDER_FEES);
+        m.put("environment", env.financial());
+        m.put("usersAvailable", available);
+        m.put("usersBlocked", blocked);
+        m.put("usersPendingPayout", pendingPayout);
+        m.put("usersReferral", referral);
+        m.put("usersTotal", available + blocked + pendingPayout + referral);
+        m.put("providerHeld", ledger.totalOfKind(AccountKind.PROVIDER_CLEARING));
+        m.put("profitCommission", commission);
+        m.put("profitTransferFees", transferFees);
+        m.put("providerFeesAbsorbed", providerFees);
+        m.put("profitNet", commission + transferFees - providerFees);
+        m.put("profitToday", ledger.totalOfKindSince(AccountKind.PLATFORM_COMMISSION, dayStart)
+                + ledger.totalOfKindSince(AccountKind.PLATFORM_TRANSFER_FEES, dayStart)
+                - ledger.totalOfKindSince(AccountKind.PLATFORM_PROVIDER_FEES, dayStart));
+        m.put("profitMonth", ledger.totalOfKindSince(AccountKind.PLATFORM_COMMISSION, monthStart)
+                + ledger.totalOfKindSince(AccountKind.PLATFORM_TRANSFER_FEES, monthStart)
+                - ledger.totalOfKindSince(AccountKind.PLATFORM_PROVIDER_FEES, monthStart));
+        Long unc = jdbc.queryForObject("SELECT COALESCE(SUM(uncovered_provider_fees), 0) FROM user_financial_states", Long.class);
+        m.put("uncoveredProviderFees", unc == null ? 0 : unc);
+        m.put("depositsToday", flow("payments", "purpose = 'DEPOSIT' AND status = 'CONFIRMED' AND confirmed_at >= ?", dayStart));
+        m.put("depositsMonth", flow("payments", "purpose = 'DEPOSIT' AND status = 'CONFIRMED' AND confirmed_at >= ?", monthStart));
+        m.put("payoutsMonth", flow("payouts", "status = 'CONFIRMED' AND created_at >= ?", monthStart));
+        m.put("ledgerImbalance", ledger.globalImbalance());
+        return m;
+    }
+
+    private Map<String, Long> flow(String table, String where, java.time.Instant since) {
+        Map<String, Object> r = jdbc.queryForMap("SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS total FROM " + table
+                + " WHERE environment = ? AND " + where, env.financial(), java.sql.Timestamp.from(since));
+        return Map.of("count", ((Number) r.get("n")).longValue(), "amount", ((Number) r.get("total")).longValue());
+    }
+
     // ================================================================== dépôt
 
     /**

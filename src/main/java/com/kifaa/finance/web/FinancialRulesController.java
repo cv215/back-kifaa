@@ -137,6 +137,15 @@ public class FinancialRulesController {
         return Map.of("sa", engine.administrativeBalance());
     }
 
+    /** Argent total détenu pour les utilisateurs, fonds chez le prestataire et bénéfices de KIFAA : Super Admin uniquement. */
+    @GetMapping("/overview")
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    public Map<String, Object> overview() {
+        java.time.ZoneId zone = java.time.ZoneId.of("Africa/Douala");
+        java.time.LocalDate today = java.time.LocalDate.now(zone);
+        return engine.platformOverview(today.atStartOfDay(zone).toInstant(), today.withDayOfMonth(1).atStartOfDay(zone).toInstant());
+    }
+
     /** Journal financier immuable (SD/SP avant-après, CP, commissions SasPay…) : Super Admin uniquement. */
     @GetMapping("/operations")
     @PreAuthorize("hasRole('SUPER_ADMIN')")

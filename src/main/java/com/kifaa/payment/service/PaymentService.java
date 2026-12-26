@@ -94,6 +94,9 @@ public class PaymentService {
     /** Montant minimal d'un dépôt, en FCFA (décision du 8 décembre 2026). */
     public static final long MIN_DEPOSIT = 1_000;
 
+    /** Fenêtre pendant laquelle un dépôt identique en attente est réutilisé au lieu d'en créer un second. */
+    static final java.time.Duration DUPLICATE_WINDOW = java.time.Duration.ofMinutes(10);
+
     private static void requireDepositMinimum(long amount) {
         if (amount < MIN_DEPOSIT) {
             throw BusinessException.badRequest("DEPOSIT_BELOW_MINIMUM", "Minimum deposit amount is " + MIN_DEPOSIT + " FCFA");
@@ -113,6 +116,16 @@ public class PaymentService {
             return new Initiated(existing.get(), null, null);
         }
         requireDepositMinimum(amount);
+        // Connexion coupée, double clic, page rechargée : la même demande renvoyée avec une autre clé ne crée pas un
+        // second débit. Tant qu'un dépôt identique attend la validation du client, c'est lui qui est renvoyé.
+        // Verrou sur le compte du client : deux demandes simultanées sont traitées l'une après l'autre.
+        ledger.lockedUserBalance(userId, AccountKind.USER_AVAILABLE);
+        var duplicate = payments.recentPendingDeposits(userId, amount, method, Instant.now(clock).minus(DUPLICATE_WINDOW));
+        if (!duplicate.isEmpty()) {
+            Payment d = duplicate.get(0);
+            audit.log(userId, "DEPOSIT_DUPLICATE_PREVENTED", "Payment", d.getId(), "amount=" + amount + " method=" + method);
+            return new Initiated(d, null, null);
+        }
         User u = guard.requireEligibleForDeposit(userId);   // dépôt : ni documents ni photo exigés
         PaymentProviderAdapter provider = providers.forMethod(method);
         rules.requireActive();
