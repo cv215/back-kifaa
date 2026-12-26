@@ -15,7 +15,7 @@ import org.hibernate.annotations.Immutable;
 @Table(name = "delivery_proofs")
 public class DeliveryProof {
 
-    public enum Kind { SHIPPING_RECEIPT, PARCEL, ARRIVAL, WITH_CLIENT }
+    public enum Kind { SHIPPING_RECEIPT, PARCEL, ARRIVAL, WITH_CLIENT, ON_SITE }
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)

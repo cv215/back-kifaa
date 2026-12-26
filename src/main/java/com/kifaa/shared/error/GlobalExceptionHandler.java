@@ -36,6 +36,13 @@ public class GlobalExceptionHandler {
                            Map<String, String> fieldErrors, Map<String, String> details) {
     }
 
+    private com.kifaa.monitoring.HealthSignals signals;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setSignals(com.kifaa.monitoring.HealthSignals signals) {
+        this.signals = signals;
+    }
+
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<ApiError> business(BusinessException ex, HttpServletRequest req) {
         return ResponseEntity.status(ex.getStatus()).body(new ApiError(Instant.now(), ex.getStatus().value(), ex.getCode(),
@@ -114,6 +121,13 @@ public class GlobalExceptionHandler {
         log.error("Unexpected error on {}", req.getRequestURI(), ex);
         // La référence permet à l'assistance de retrouver la trace exacte dans les journaux, sans rien révéler de l'erreur.
         String ref = com.kifaa.shared.web.RequestIdFilter.current();
+        if (signals != null) {
+            try {
+                signals.serverError(req.getMethod(), req.getRequestURI(), ex, ref);
+            } catch (RuntimeException ignored) {
+                // la surveillance ne doit jamais empêcher de répondre
+            }
+        }
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(new ApiError(Instant.now(), 500, "INTERNAL_ERROR", "Unexpected error", req.getRequestURI(), null,
                         ref == null ? null : Map.of("reference", ref)));

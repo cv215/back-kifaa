@@ -10,6 +10,8 @@ spring:
     username: ""
     password: ""
 kifaa:
+  health:
+    enabled: false
   mail:
     enabled: false
   security:

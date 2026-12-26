@@ -95,6 +95,22 @@ springdoc:
     enabled: ${API_DOCS_ENABLED:true}
 
 kifaa:
+  # Contrôle de santé de l'application (chaque minute) et alertes de panne aux administrateurs.
+  health:
+    enabled: ${KIFAA_HEALTH_ENABLED:true}
+    interval-ms: ${KIFAA_HEALTH_INTERVAL_MS:60000}
+    # Interruption signalée au redémarrage si aucun contrôle n'a eu lieu pendant au moins ce nombre de minutes.
+    gap-notify-minutes: ${KIFAA_HEALTH_GAP_NOTIFY_MINUTES:10}
+    zone: ${KIFAA_HEALTH_ZONE:Africa/Douala}
+  # Liaison MyWakaCM : le livreur partage sa position et une photo du lieu à son arrivée.
+  # Le même secret (32 caractères minimum) doit être configuré des deux côtés.
+  wakacm:
+    enabled: ${KIFAA_WAKACM_ENABLED:false}
+    frontend-url: ${KIFAA_WAKACM_FRONTEND_URL:}
+    api-url: ${KIFAA_WAKACM_API_URL:}
+    shared-secret: ${KIFAA_WAKACM_SHARED_SECRET:}
+    request-hours: ${KIFAA_WAKACM_REQUEST_HOURS:24}
+    timeout-seconds: ${KIFAA_WAKACM_TIMEOUT_SECONDS:15}
   mail:
     enabled: ${MAIL_ENABLED:false}
     # Adresse d'expédition (par défaut MAIL_USERNAME ; avec Gmail elle doit être celle du compte ou un alias validé)

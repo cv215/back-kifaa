@@ -39,6 +39,7 @@ public class MailNotificationSender implements NotificationSender {
     private final boolean prod;
     private final String from;
     private final String fromName;
+    private com.kifaa.monitoring.HealthSignals signals;
 
     public MailNotificationSender(JavaMailSender mail, ObjectProvider<DevLogNotificationSender> devLog, Environment env,
                                   @Value("${kifaa.mail.from:}") String from,
@@ -54,6 +55,11 @@ public class MailNotificationSender implements NotificationSender {
         }
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setSignals(com.kifaa.monitoring.HealthSignals signals) {
+        this.signals = signals;
+    }
+
     @Override
     public void sendEmail(String to, String subject, String body) {
         try {
@@ -65,10 +71,16 @@ public class MailNotificationSender implements NotificationSender {
             h.setText(body, html(subject, body));
             mail.send(message);
             log.info("[MAIL] e-mail « {} » envoyé à {}", subject, mask(to));
+            if (signals != null) {
+                signals.mailSent();
+            }
         } catch (MailException | MessagingException | UnsupportedEncodingException e) {
             // Le serveur SMTP cite parfois l'adresse refusée : elle est masquée elle aussi.
             String reason = String.valueOf(e.getMessage()).replaceAll("[A-Za-z0-9._%+-]+@", "***@");
             log.error("[MAIL] échec de l'envoi à {} : {}", mask(to), reason);
+            if (signals != null) {
+                signals.mailFailed(reason);
+            }
             DevLogNotificationSender fallback = devLog.getIfAvailable();
             if (prod || fallback == null) {
                 throw new IllegalStateException("E-mail non envoyé", e);
