@@ -346,6 +346,43 @@ public class PaymentService {
         return p;
     }
 
+    /**
+     * Rattachement (finance) : l'argent est arrivé chez SasPay sous une autre transaction que celle connue de KIFAA. La
+     * transaction SasPay a déjà été relue chez SasPay (réussie, entrante) par l'appelant ; elle est rattachée au paiement
+     * puis appliquée par le chemin habituel. Refusé si le montant diffère, si le paiement est déjà confirmé ou si cette
+     * transaction SasPay est déjà rattachée à un autre paiement (contrainte d'unicité en base, en plus de ce contrôle).
+     */
+    @Transactional
+    public Payment attachProviderTransaction(Long actorId, String reference, ProviderEvent ev) {
+        Payment p = payments.findByReference(reference)
+                .orElseThrow(() -> BusinessException.notFound("PAYMENT_NOT_FOUND", "Not found"));
+        String code = p.getProviderCode();
+        if (Payment.Status.CONFIRMED.name().equals(p.getStatus())) {
+            throw BusinessException.conflict("PAYMENT_ALREADY_CONFIRMED", "This payment is already confirmed");
+        }
+        if (ev.outcome() != Outcome.SUCCEEDED) {
+            throw BusinessException.unprocessable("PROVIDER_NOT_SUCCESS", "The provider does not report this transaction as successful");
+        }
+        if (ev.amount() != p.expectedTotal()) {
+            throw BusinessException.unprocessable("AMOUNT_MISMATCH", "Provider amount " + ev.amount() + " differs from " + p.expectedTotal());
+        }
+        var other = payments.lockByProviderReference(code, ev.providerReference());
+        if (other.isPresent() && !other.get().getId().equals(p.getId())) {
+            throw BusinessException.conflict("PROVIDER_TX_ALREADY_ATTACHED",
+                    "This provider transaction already belongs to payment " + other.get().getReference());
+        }
+        Instant now = Instant.now(clock);
+        audit.log(actorId, "PAYMENT_ATTACHED", "Payment", p.getId(),
+                "from=" + p.getProviderReference() + " to=" + ev.providerReference() + " status=" + p.getStatus());
+        p.attachProviderReference(ev.providerReference(), now);
+        if (!webhookEvents.existsByProviderCodeAndEventId(code, ev.eventId())) {
+            webhookEvents.save(new PaymentWebhookEvent(code, ev.eventId(),
+                    "{\"source\":\"admin-attach\",\"payment\":\"" + reference + "\"}", true, now)).processed(now);
+        }
+        applyToPayment(p, code, ev, now);
+        return p;
+    }
+
     // ---------- Simulation (SANDBOX uniquement) ----------
 
     /** Produit une notification signée et la fait passer par EXACTEMENT le même chemin qu'un webhook réel. */

@@ -317,6 +317,118 @@ public class SasPayPaymentProvider implements PaymentProviderAdapter {
         return java.util.Optional.of(parseNode(root));
     }
 
+    // ---------- Rapprochement : argent reçu chez SasPay ----------
+
+    /** Encaissement réussi chez SasPay (GET /transactions/), avec l'événement de succès correspondant. */
+    public record ReceivedTransaction(String id, String reference, long amount, String phone, String transactionType,
+                                      java.time.Instant createdAt, ProviderEvent event) {
+    }
+
+    /**
+     * Encaissements réussis (INBOUND, SUCCESS) créés depuis {@code since} : GET /transactions/ (pagination par curseur,
+     * 200 par page, 5 pages au plus). Liste vide si SasPay est injoignable : rien n'est jamais déduit d'une absence.
+     */
+    public java.util.List<ReceivedTransaction> receivedSince(java.time.Instant since) {
+        java.util.List<ReceivedTransaction> out = new java.util.ArrayList<>();
+        if (!enabled()) {
+            return out;
+        }
+        String cursor = null;
+        for (int page = 0; page < 5; page++) {
+            String c = cursor;
+            String raw;
+            try {
+                raw = http.get().uri(u -> {
+                    var b = u.path("/transactions/").queryParam("status", "SUCCESS").queryParam("flow_direction", "INBOUND")
+                            .queryParam("created_at__gte", since.toString()).queryParam("page_size", 200);
+                    return (c == null ? b : b.queryParam("cursor", c)).build();
+                }).retrieve().body(String.class);
+            } catch (RestClientResponseException e) {
+                if (e.getStatusCode().value() == 429) {
+                    throw new RateLimitedException("SasPay rate limit", e);
+                }
+                log.warn("SasPay transactions list -> HTTP {} {}", e.getStatusCode().value(), forLog(e.getResponseBodyAsString()));
+                return out;
+            } catch (Exception e) {
+                log.warn("SasPay transactions list unreachable: {}", e.toString());
+                return out;
+            }
+            cursor = parseReceivedPage(raw, out);
+            if (cursor == null) {
+                break;
+            }
+        }
+        return out;
+    }
+
+    /** Lit une page de GET /transactions/ ; renvoie le curseur de la page suivante (ou null). */
+    String parseReceivedPage(String raw, java.util.List<ReceivedTransaction> out) {
+        try {
+            JsonNode root = mapper.readTree(raw);
+            JsonNode data = root.has("data") && root.get("data").isObject() ? root.get("data") : root;
+            JsonNode results = data.get("results");
+            if (results != null && results.isArray()) {
+                for (JsonNode t : results) {
+                    received(t).ifPresent(out::add);
+                }
+            }
+            String next = text(data, "next");
+            if (next == null || next.isBlank()) {
+                return null;
+            }
+            var m = java.util.regex.Pattern.compile("[?&]cursor=([^&]+)").matcher(next);
+            return m.find() ? java.net.URLDecoder.decode(m.group(1), java.nio.charset.StandardCharsets.UTF_8) : null;
+        } catch (Exception e) {
+            log.warn("SasPay transactions list: unreadable response");
+            return null;
+        }
+    }
+
+    /**
+     * GET /transactions/{id}/ : la transaction n'est retenue que si SasPay la donne RÉUSSIE et ENTRANTE. Sert au
+     * rattachement manuel : un identifiant saisi par un administrateur n'a d'effet que confirmé par SasPay.
+     */
+    public java.util.Optional<ReceivedTransaction> receivedTransaction(String id) {
+        if (!enabled() || id == null || !id.matches("^[A-Za-z0-9-]{8,64}$")) {
+            return java.util.Optional.empty();
+        }
+        try {
+            String raw = http.get().uri("/transactions/" + id + "/").retrieve().body(String.class);
+            JsonNode root = mapper.readTree(raw);
+            JsonNode data = root.has("data") && root.get("data").isObject() ? root.get("data") : root;
+            return id.equals(text(data, "id")) ? received(data) : java.util.Optional.empty();
+        } catch (RestClientResponseException e) {
+            if (e.getStatusCode().value() == 429) {
+                throw new RateLimitedException("SasPay rate limit", e);
+            }
+            log.warn("SasPay transaction {} -> HTTP {}", id, e.getStatusCode().value());
+            return java.util.Optional.empty();
+        } catch (Exception e) {
+            log.warn("SasPay transaction {} unavailable: {}", id, e.toString());
+            return java.util.Optional.empty();
+        }
+    }
+
+    private java.util.Optional<ReceivedTransaction> received(JsonNode t) {
+        String id = text(t, "id");
+        if (id == null || !"SUCCESS".equals(text(t, "status"))
+                || (text(t, "flow_direction") != null && !"INBOUND".equals(text(t, "flow_direction")))) {
+            return java.util.Optional.empty();
+        }
+        var root = mapper.createObjectNode();
+        root.put("event", "transaction.success");
+        root.set("data", t);
+        ProviderEvent ev = parseNode(root);
+        java.time.Instant created = null;
+        try {
+            created = text(t, "created_at") == null ? null : java.time.OffsetDateTime.parse(text(t, "created_at")).toInstant();
+        } catch (Exception ignored) {
+            // date illisible : laissée vide
+        }
+        return java.util.Optional.of(new ReceivedTransaction(id, text(t, "reference"), ev.amount(),
+                text(t, "operation_msisdn"), text(t, "transaction_type"), created, ev));
+    }
+
     /** Page de paiement de l'opérateur : https uniquement, sinon ignorée (jamais de lien arbitraire montré au client). */
     static String safeCheckoutUrl(String url) {
         if (url == null || url.isBlank()) {

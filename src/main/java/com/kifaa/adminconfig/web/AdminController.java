@@ -122,11 +122,14 @@ public class AdminController {
     private final LedgerService ledger;
     private final PaymentService payments;
     private final AppEnvironment env;
+    private final com.kifaa.payment.service.SasPayReconciliationService saspayReconciliation;
 
     public AdminController(CommissionService commissions, FeeService fees, ConfigChangeService changes, AuditService audit,
                            TransactionRepository transactionsRepo, TransactionService transactions,
                            TransactionController txController, DisputeRepository disputes, UserRepository users,
-                           KycService kyc, LedgerService ledger, PaymentService payments, AppEnvironment env) {
+                           KycService kyc, LedgerService ledger, PaymentService payments, AppEnvironment env,
+                           com.kifaa.payment.service.SasPayReconciliationService saspayReconciliation) {
+        this.saspayReconciliation = saspayReconciliation;
         this.commissions = commissions;
         this.fees = fees;
         this.changes = changes;
@@ -353,6 +356,24 @@ public class AdminController {
         m.put("amount", p.getAmount());
         m.put("purpose", p.getPurpose());
         return m;
+    }
+
+    /** Encaissements réussis chez SasPay (7 jours) sans paiement KIFAA correspondant, avec les paiements candidats. */
+    @GetMapping("/reconciliation/saspay-unmatched")
+    @PreAuthorize("hasRole('SUPER_ADMIN') or hasRole('ADMIN')")
+    public List<Map<String, Object>> saspayUnmatched() {
+        return saspayReconciliation.unmatched();
+    }
+
+    public record AttachRequest(@NotBlank @Size(max = 64) String saspayTransactionId) {
+    }
+
+    /** Rattache une transaction SasPay réussie (relue chez SasPay) à un paiement KIFAA et crédite le compte. */
+    @PostMapping("/reconciliation/payments/{reference}/attach")
+    @PreAuthorize("hasRole('SUPER_ADMIN') or hasRole('ADMIN')")
+    public Map<String, Object> attachPayment(@PathVariable String reference, @Valid @RequestBody AttachRequest r) {
+        var p = saspayReconciliation.attach(CurrentUser.id(), reference, r.saspayTransactionId().trim());
+        return reconView(p);
     }
 
     // ---------- Audit ----------

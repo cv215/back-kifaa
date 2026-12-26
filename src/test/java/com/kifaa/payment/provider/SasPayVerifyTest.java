@@ -116,4 +116,24 @@ class SasPayVerifyTest {
         assertThat(SasPayPaymentProvider.safeCheckoutUrl("http://pay.example.cm/x")).isNull();
         assertThat(SasPayPaymentProvider.safeCheckoutUrl("javascript:alert(1)")).isNull();
     }
+    @Test
+    void listOfReceivedTransactionsKeepsOnlySuccessfulInboundAndReturnsCursor() {
+        String page = "{\"success\":true,\"code\":200,\"data\":{\"next\":\"https://api.saspay.me/api/v1/transactions/?cursor=cD0yMDI2&page_size=200\","
+                + "\"previous\":null,\"results\":["
+                + "{\"id\":\"" + PAYIN_ID + "\",\"reference\":\"TXN-1\",\"flow_direction\":\"INBOUND\",\"transaction_type\":\"PAIEMENT\","
+                + "\"requested_amount\":\"1000.00\",\"fee_charge_mode\":\"DEDUCTED\",\"client_fee\":\"35.00\",\"debited_amount\":\"1000.00\","
+                + "\"net_amount\":\"965.00\",\"status\":\"SUCCESS\",\"operation_msisdn\":\"237670000000\",\"created_at\":\"2026-12-26T07:45:00Z\"},"
+                + "{\"id\":\"" + PAYOUT_ID + "\",\"flow_direction\":\"OUTBOUND\",\"requested_amount\":\"500.00\",\"status\":\"SUCCESS\"}]}}";
+        java.util.List<SasPayPaymentProvider.ReceivedTransaction> out = new java.util.ArrayList<>();
+        String cursor = provider().parseReceivedPage(page, out);
+
+        assertThat(cursor).isEqualTo("cD0yMDI2");
+        assertThat(out).hasSize(1);
+        var t = out.get(0);
+        assertThat(t.amount()).isEqualTo(1000);
+        assertThat(t.createdAt()).isEqualTo(Instant.parse("2026-12-26T07:45:00Z"));
+        assertThat(t.event().outcome()).isEqualTo(Outcome.SUCCEEDED);
+        assertThat(t.event().eventId()).isEqualTo(PAYIN_ID + ":transaction.success");
+        assertThat(t.event().netAmount()).isEqualTo(965L);
+    }
 }

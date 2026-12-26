@@ -139,4 +139,36 @@ class PaymentLateSuccessTest {
         assertThat(service.reverify(1L, "PAY-ABC").getStatus()).isEqualTo("FAILED");
         verify(engine, never()).deposit(anyLong(), anyString(), anyString(), anyString(), anyLong(), anyLong(), anyLong(), anyLong());
     }
+    @Test
+    void attachingAnotherSuccessfulSasPayTransactionCreditsOnce() {
+        payment.setStatus(Payment.Status.FAILED, NOW);
+        String other = "b1b2c3d4-0000-4000-8000-000000000001";
+        ProviderEvent ok = new ProviderEvent(other + ":transaction.success", other, Outcome.SUCCEEDED, 1000, 35L, 965L, 1000L, "DEDUCTED");
+        when(payments.lockByProviderReference("SASPAY", other)).thenReturn(Optional.empty());
+
+        Payment p = service.attachProviderTransaction(1L, "PAY-ABC", ok);
+
+        assertThat(p.getStatus()).isEqualTo("CONFIRMED");
+        assertThat(p.getProviderReference()).isEqualTo(other);
+        verify(engine, times(1)).deposit(eq(7L), eq("PAY-ABC"), eq(other), eq("SASPAY"), eq(1000L), eq(1000L), eq(965L), anyLong());
+        verify(audit).log(eq(1L), eq("PAYMENT_ATTACHED"), eq("Payment"), any(), anyString());
+    }
+
+    @Test
+    void attachRefusesWrongAmountOrTransactionOfAnotherPayment() {
+        payment.setStatus(Payment.Status.FAILED, NOW);
+        String other = "b1b2c3d4-0000-4000-8000-000000000002";
+        ProviderEvent wrongAmount = new ProviderEvent(other + ":transaction.success", other, Outcome.SUCCEEDED, 5000, 0L, 5000L, 5000L, "DEDUCTED");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.attachProviderTransaction(1L, "PAY-ABC", wrongAmount))
+                .hasMessageContaining("differs");
+
+        Payment owner = new Payment("PAY-OTHER", "k2", 8L, Payment.Purpose.DEPOSIT, null, "SASPAY", "MTN_MOMO", 1000, 0, "LIVE", NOW);
+        org.springframework.test.util.ReflectionTestUtils.setField(owner, "id", 99L);
+        org.springframework.test.util.ReflectionTestUtils.setField(payment, "id", 1L);
+        when(payments.lockByProviderReference("SASPAY", other)).thenReturn(Optional.of(owner));
+        ProviderEvent taken = new ProviderEvent(other + ":transaction.success", other, Outcome.SUCCEEDED, 1000, 35L, 965L, 1000L, "DEDUCTED");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.attachProviderTransaction(1L, "PAY-ABC", taken))
+                .hasMessageContaining("PAY-OTHER");
+        verify(engine, never()).deposit(anyLong(), anyString(), anyString(), anyString(), anyLong(), anyLong(), anyLong(), anyLong());
+    }
 }

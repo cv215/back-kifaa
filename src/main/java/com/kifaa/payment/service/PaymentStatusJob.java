@@ -33,6 +33,7 @@ import org.springframework.stereotype.Component;
  * Succès tardifs : un paiement classé FAILED ou UNKNOWN au cours des 72 dernières heures est lui aussi revérifié, un
  * passage sur 5 (environ toutes les 10 minutes), au plus 20 par passage : si SasPay le donne finalement réussi, le compte
  * est crédité (voir PaymentService, succès tardif). Un échec déjà connu n'a aucun effet (même identifiant d'événement).
+ * Au même rythme, la liste des encaissements réussis chez SasPay est relue (SasPayReconciliationService).
  */
 @Component
 public class PaymentStatusJob {
@@ -49,10 +50,12 @@ public class PaymentStatusJob {
     private final PayoutRepository payouts;
     private final PaymentService service;
     private final Clock clock;
+    private final SasPayReconciliationService reconciliation;
     private int pass;
 
     public PaymentStatusJob(SasPayPaymentProvider saspay, PaymentRepository payments, PayoutRepository payouts,
-                            PaymentService service, Clock clock) {
+                            PaymentService service, Clock clock, SasPayReconciliationService reconciliation) {
+        this.reconciliation = reconciliation;
         this.saspay = saspay;
         this.payments = payments;
         this.payouts = payouts;
@@ -77,6 +80,9 @@ public class PaymentStatusJob {
                 applied += check(Kind.COLLECTION, p.getProviderReference(), "Payment " + p.getReference());
             }
             if (budget > 0 && pass++ % RECHECK_EVERY == 0) {
+                // Ce que SasPay a réellement encaissé : crédite tout encaissement réussi d'un paiement KIFAA non confirmé.
+                reconciliation.sweep();
+                budget -= 5;
                 for (Payment p : payments.settledButRecheckable(SasPayPaymentProvider.CODE, from, to,
                         PageRequest.of(0, Math.min(budget, RECHECK_BATCH)))) {
                     budget--;
@@ -92,7 +98,7 @@ public class PaymentStatusJob {
             log.warn("SasPay status check paused: rate limit reached (429), next pass in 2 minutes");
         }
         if (applied > 0) {
-            log.info("SasPay status check: {} operation(s) finalised from verify", applied);
+            log.info("SasPay status check: {} final status(es) read from verify", applied);
         }
     }
 

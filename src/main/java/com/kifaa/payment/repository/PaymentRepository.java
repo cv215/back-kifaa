@@ -21,6 +21,14 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
 
     Optional<Payment> findByReference(String reference);
 
+    boolean existsByProviderCodeAndProviderReference(String providerCode, String providerReference);
+
+    /** Paiements non confirmés d'un prestataire créés dans une fenêtre : candidats à un rattachement. */
+    @Query("select p from Payment p where p.providerCode = :provider and p.status <> 'CONFIRMED'"
+            + " and p.createdAt between :from and :to order by p.createdAt desc")
+    List<Payment> unconfirmedBetween(@Param("provider") String provider, @Param("from") java.time.Instant from,
+                                     @Param("to") java.time.Instant to);
+
     List<Payment> findByStatusAndCreatedAtAfterOrderByCreatedAtDesc(String status, java.time.Instant after);
 
     Page<Payment> findByUserIdOrderByCreatedAtDesc(Long userId, Pageable pageable);
