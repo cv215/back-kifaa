@@ -21,6 +21,8 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
 
     Optional<Payment> findByReference(String reference);
 
+    List<Payment> findByStatusAndCreatedAtAfterOrderByCreatedAtDesc(String status, java.time.Instant after);
+
     Page<Payment> findByUserIdOrderByCreatedAtDesc(Long userId, Pageable pageable);
 
     List<Payment> findByStatusInOrderByCreatedAtAsc(List<String> statuses);
@@ -32,4 +34,13 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
             + " and p.createdAt between :from and :to order by p.createdAt asc")
     List<Payment> pendingAtProvider(@Param("provider") String provider, @Param("from") java.time.Instant from,
                                     @Param("to") java.time.Instant to, Pageable page);
+
+    /**
+     * Paiements classés FAILED ou UNKNOWN récemment : SasPay peut confirmer après coup (le client valide tard, l'opérateur
+     * répond après le délai). Les plus récents d'abord.
+     */
+    @Query("select p from Payment p where p.providerCode = :provider and p.status in ('FAILED','UNKNOWN')"
+            + " and p.providerReference is not null and p.createdAt between :from and :to order by p.createdAt desc")
+    List<Payment> settledButRecheckable(@Param("provider") String provider, @Param("from") java.time.Instant from,
+                                        @Param("to") java.time.Instant to, Pageable page);
 }

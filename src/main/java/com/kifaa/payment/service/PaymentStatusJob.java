@@ -29,6 +29,10 @@ import org.springframework.stereotype.Component;
  * webhook d'arriver) et moins de 72 heures (au-delà : rapprochement manuel par la finance).
  * Débit : au plus 40 vérifications par passage, toutes les 2 minutes (limite SasPay : 300 requêtes/minute) ;
  * arrêt immédiat du passage sur une réponse 429.
+ *
+ * Succès tardifs : un paiement classé FAILED ou UNKNOWN au cours des 72 dernières heures est lui aussi revérifié, un
+ * passage sur 5 (environ toutes les 10 minutes), au plus 20 par passage : si SasPay le donne finalement réussi, le compte
+ * est crédité (voir PaymentService, succès tardif). Un échec déjà connu n'a aucun effet (même identifiant d'événement).
  */
 @Component
 public class PaymentStatusJob {
@@ -37,12 +41,15 @@ public class PaymentStatusJob {
     static final Duration MIN_AGE = Duration.ofMinutes(2);
     static final Duration MAX_AGE = Duration.ofHours(72);
     static final int BATCH = 40;
+    static final int RECHECK_BATCH = 20;
+    static final int RECHECK_EVERY = 5;
 
     private final SasPayPaymentProvider saspay;
     private final PaymentRepository payments;
     private final PayoutRepository payouts;
     private final PaymentService service;
     private final Clock clock;
+    private int pass;
 
     public PaymentStatusJob(SasPayPaymentProvider saspay, PaymentRepository payments, PayoutRepository payouts,
                             PaymentService service, Clock clock) {
@@ -68,6 +75,13 @@ public class PaymentStatusJob {
             for (Payment p : payments.pendingAtProvider(SasPayPaymentProvider.CODE, from, to, PageRequest.of(0, budget))) {
                 budget--;
                 applied += check(Kind.COLLECTION, p.getProviderReference(), "Payment " + p.getReference());
+            }
+            if (budget > 0 && pass++ % RECHECK_EVERY == 0) {
+                for (Payment p : payments.settledButRecheckable(SasPayPaymentProvider.CODE, from, to,
+                        PageRequest.of(0, Math.min(budget, RECHECK_BATCH)))) {
+                    budget--;
+                    applied += check(Kind.COLLECTION, p.getProviderReference(), "Payment " + p.getReference());
+                }
             }
             if (budget > 0) {
                 for (Payout p : payouts.sentAwaitingProvider(from, to, PageRequest.of(0, budget))) {

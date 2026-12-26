@@ -334,9 +334,24 @@ public class AdminController {
     public Map<String, Object> reconciliation() {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("ledgerGlobalImbalance", ledger.globalImbalance());
-        m.put("paymentsPendingOrUnknown", payments.needingReconciliation().stream().map(p -> Map.of(
-                "reference", p.getReference(), "status", p.getStatus(), "amount", p.expectedTotal(),
-                "provider", p.getProviderCode(), "createdAt", p.getCreatedAt())).toList());
+        m.put("paymentsPendingOrUnknown", payments.needingReconciliation().stream().map(AdminController::reconView).toList());
+        m.put("paymentsRecentlyFailed", payments.recentlyFailed().stream().map(AdminController::reconView).toList());
+        return m;
+    }
+
+    /**
+     * Revérifie un paiement auprès du prestataire (SasPay) et applique son statut réel : crédite le compte si l'argent est
+     * bien arrivé, même si KIFAA l'avait classé FAILED ou UNKNOWN. Aucun montant n'est saisi : seul le prestataire fait foi.
+     */
+    @PostMapping("/reconciliation/payments/{reference}/reverify")
+    @PreAuthorize("hasRole('SUPER_ADMIN') or hasRole('ADMIN')")
+    public Map<String, Object> reverifyPayment(@PathVariable String reference) {
+        var p = payments.reverify(CurrentUser.id(), reference);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("reference", p.getReference());
+        m.put("status", p.getStatus());
+        m.put("amount", p.getAmount());
+        m.put("purpose", p.getPurpose());
         return m;
     }
 
@@ -352,6 +367,19 @@ public class AdminController {
     private static AuditView view(AuditLog a) {
         return new AuditView(a.getId(), a.getActorUserId(), a.getAction(), a.getEntityType(), a.getEntityId(),
                 a.getDetails(), a.getIpAddress(), a.getCreatedAt());
+    }
+
+    private static Map<String, Object> reconView(com.kifaa.payment.domain.Payment p) {
+        Map<String, Object> v = new LinkedHashMap<>();
+        v.put("reference", p.getReference());
+        v.put("status", p.getStatus());
+        v.put("amount", p.expectedTotal());
+        v.put("purpose", p.getPurpose());
+        v.put("userId", p.getUserId());
+        v.put("provider", p.getProviderCode());
+        v.put("failureReason", p.getFailureReason());
+        v.put("createdAt", p.getCreatedAt());
+        return v;
     }
 
     private static String blankToNull(String s) {

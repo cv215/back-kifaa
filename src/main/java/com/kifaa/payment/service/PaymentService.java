@@ -32,6 +32,8 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
@@ -45,6 +47,8 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 public class PaymentService {
+
+    private static final Logger log = LoggerFactory.getLogger(PaymentService.class);
 
     private final PaymentRepository payments;
     private final PaymentWebhookEventRepository webhookEvents;
@@ -200,7 +204,14 @@ public class PaymentService {
 
     private void applyProviderEvent(String providerCode, ProviderEvent ev, String rawBody) {
         if (webhookEvents.existsByProviderCodeAndEventId(providerCode, ev.eventId())) {
-            return; // notification déjà reçue : aucun second traitement
+            // Notification déjà reçue : aucun second traitement. Exception : un succès reçu alors que le paiement était
+            // déjà classé FAILED avait été écarté sans crédit ; il est rejoué (succès tardif, jamais crédité deux fois).
+            if (ev.outcome() == Outcome.SUCCEEDED) {
+                payments.lockByProviderReference(providerCode, ev.providerReference())
+                        .filter(p -> Payment.Status.FAILED.name().equals(p.getStatus()))
+                        .ifPresent(p -> applyToPayment(p, providerCode, ev, Instant.now(clock)));
+            }
+            return;
         }
         Instant now = Instant.now(clock);
         PaymentWebhookEvent stored = webhookEvents.save(new PaymentWebhookEvent(providerCode, ev.eventId(), rawBody, true, now));
@@ -219,8 +230,20 @@ public class PaymentService {
     }
 
     private void applyToPayment(Payment p, String providerCode, ProviderEvent ev, Instant now) {
-        if (!p.isPending()) {
+        // Succès tardif : SasPay a d'abord signalé un échec (délai de confirmation dépassé chez l'opérateur, par exemple),
+        // puis l'argent est bien arrivé. L'argent reçu doit être crédité : le paiement est rouvert et confirmé ci-dessous,
+        // par le même chemin et avec la même clé d'écriture comptable (« payment:<référence> ») : jamais crédité deux fois.
+        boolean lateSuccess = Payment.Status.FAILED.name().equals(p.getStatus()) && ev.outcome() == Outcome.SUCCEEDED;
+        if (!p.isPending() && !lateSuccess) {
+            if (ev.outcome() != Outcome.FAILED) {
+                log.info("Payment {} already {}: provider event {} ignored", p.getReference(), p.getStatus(), ev.eventId());
+            }
             return; // déjà finalisé
+        }
+        if (lateSuccess) {
+            log.warn("Payment {}: SUCCESS received after FAILED, reopening to credit the user", p.getReference());
+            audit.log(null, "PAYMENT_LATE_SUCCESS", "Payment", p.getId(), "event=" + ev.eventId() + " previousReason=" + p.getFailureReason());
+            p.setFailureReason(null);
         }
         if (ev.outcome() == Outcome.UNKNOWN || ev.amount() != p.expectedTotal()) {
             // résultat incertain ou montant incohérent : aucun crédit, rapprochement manuel, pas de relance aveugle
@@ -287,6 +310,42 @@ public class PaymentService {
         return net;
     }
 
+    /**
+     * Rapprochement à la demande (finance) : interroge le prestataire sur l'état RÉEL de l'opération et l'applique.
+     * Rien n'est crédité sur simple déclaration : seul un statut final renvoyé par le prestataire a un effet. Contrairement
+     * au filet automatique, un événement déjà reçu est réévalué (le paiement a pu être classé UNKNOWN ou FAILED à tort) ;
+     * le statut du paiement et la clé comptable empêchent tout double crédit.
+     */
+    @Transactional
+    public Payment reverify(Long actorId, String reference) {
+        Payment found = payments.findByReference(reference)
+                .orElseThrow(() -> BusinessException.notFound("PAYMENT_NOT_FOUND", "Not found"));
+        if (found.getProviderReference() == null) {
+            throw BusinessException.unprocessable("NO_PROVIDER_REFERENCE", "This payment never reached the provider");
+        }
+        String code = found.getProviderCode();
+        ProviderEvent ev;
+        try {
+            ev = providers.forCode(code).checkStatus(PaymentProviderAdapter.Kind.COLLECTION, found.getProviderReference())
+                    .orElse(null);
+        } catch (PaymentProviderAdapter.RateLimitedException e) {
+            throw new BusinessException("PROVIDER_RATE_LIMITED", HttpStatus.TOO_MANY_REQUESTS, "Provider busy, retry in a minute");
+        }
+        audit.log(actorId, "PAYMENT_REVERIFIED", "Payment", found.getId(),
+                "status=" + found.getStatus() + " provider=" + (ev == null ? "PENDING_OR_UNREACHABLE" : ev.outcome()));
+        if (ev == null) {
+            return found;
+        }
+        Instant now = Instant.now(clock);
+        if (!webhookEvents.existsByProviderCodeAndEventId(code, ev.eventId())) {
+            webhookEvents.save(new PaymentWebhookEvent(code, ev.eventId(),
+                    "{\"source\":\"admin-reverify\",\"id\":\"" + found.getProviderReference() + "\"}", true, now)).processed(now);
+        }
+        Payment p = payments.lockByProviderReference(code, found.getProviderReference()).orElse(found);
+        applyToPayment(p, code, ev, now);
+        return p;
+    }
+
     // ---------- Simulation (SANDBOX uniquement) ----------
 
     /** Produit une notification signée et la fait passer par EXACTEMENT le même chemin qu'un webhook réel. */
@@ -331,6 +390,14 @@ public class PaymentService {
     @Transactional(readOnly = true)
     public List<Payment> needingReconciliation() {
         return payments.findByStatusInOrderByCreatedAtAsc(List.of(Payment.Status.PENDING.name(), Payment.Status.UNKNOWN.name()));
+    }
+
+    /** Paiements échoués des 7 derniers jours (rapprochement : un succès tardif chez le prestataire reste possible). */
+    @Transactional(readOnly = true)
+    public List<Payment> recentlyFailed() {
+        Instant now = Instant.now(clock);
+        return payments.findByStatusAndCreatedAtAfterOrderByCreatedAtDesc(Payment.Status.FAILED.name(),
+                now.minus(java.time.Duration.ofDays(7)));
     }
 
     /** Contrôle d'un dépôt avant envoi : minimum, moyen couvert et règles financières actives. Le client paie le montant. */

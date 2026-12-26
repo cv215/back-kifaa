@@ -355,6 +355,11 @@ public class PayoutService {
         }
         Payout p = opt.get();
         if (!p.awaitingProvider()) {
+            if (outcome == Outcome.SUCCEEDED && Payout.Status.FAILED.name().equals(p.getStatus())) {
+                // Envoyé finalement par l'opérateur alors que le retrait avait été annulé et le solde rendu : jamais de
+                // nouveau débit automatique (le solde a pu être dépensé), signalé à la finance pour rapprochement.
+                audit.log(null, "PAYOUT_LATE_SUCCESS", "Payout", p.getId(), "event=" + ev.eventId() + " amount=" + amount);
+            }
             return true; // déjà traité : idempotent
         }
         Instant now = Instant.now(clock);
