@@ -36,7 +36,7 @@ public class PayoutService {
             java.util.Set.of("MTN_MOMO", "ORANGE_MONEY", "BANK_TRANSFER", "CARD", "SANDBOX");
 
     /** Montant minimal d'un retrait, en FCFA. */
-    public static final long MIN_AMOUNT = 5_000;
+    public static final long MIN_AMOUNT = com.kifaa.finance.domain.FinancialFormulas.MIN_WITHDRAWAL;
 
 
     private final PayoutRepository payouts;
@@ -132,11 +132,12 @@ public class PayoutService {
     // ---------- Retrait ----------
 
     /**
-     * Aperçu d'un retrait pour le client (aucun solde modifié). SP n'est jamais exposé : seuls MP, la commission SasPay
-     * estimée, MR, la retenue de 1 % de SD, le montant débité de SD, SD après et le motif d'un éventuel refus.
+     * Aperçu d'un retrait pour le client (aucun solde modifié) : montant saisi (débité du solde), commission KIFAA (taux
+     * selon le type de compte), commission SasPay, montant reçu et solde après.
      */
-    public record WithdrawalQuote(long amount, long providerFee, long realAmount, long onePercent, long debited, long balanceAfter,
-                                  boolean allowed, String refusalReason, long maxAmount) {
+    public record WithdrawalQuote(long amount, java.math.BigDecimal commissionRate, long commission, long providerFee,
+                                  long realAmount, long debited, long balanceAfter, boolean allowed, String refusalReason,
+                                  long maxAmount, long minAmount) {
     }
 
     @Transactional(readOnly = true)
@@ -145,22 +146,31 @@ public class PayoutService {
         return quoteFor(userId, owned(userId, destinationId).getMethod(), amount);
     }
 
-    private WithdrawalQuote quoteFor(Long userId, String method, long amount) {
-        WithdrawalPlan plan = engine.previewWithdrawal(userId, amount, providerPayoutFee(method, amount));
-        var r = plan.result();
-        return new WithdrawalQuote(amount, plan.providerFee(), r.mr(), r.onePercentOfSd(), r.refused() ? 0 : r.sdDebit(),
-                r.refused() ? plan.sdBefore() : r.sdAfter(), !r.refused(), r.refused() ? "INSUFFICIENT_BALANCE" : null,
-                maxWithdrawal(userId, method));
+    private java.math.BigDecimal rateOf(Long userId) {
+        return FinancialEngine.withdrawalRate(users.findById(userId).orElseThrow().getAccountType());
     }
 
-    /** Plus grand retrait possible maintenant par ce moyen (commission SasPay comprise) ; 0 si aucun. */
-    private long maxWithdrawal(Long userId, String method) {
-        return engine.maxWithdrawal(userId, MIN_AMOUNT, mp -> providerPayoutFee(method, mp));
+    /** Commission SasPay sur le montant envoyé (MP - commission KIFAA). */
+    private long feeFor(String method, long mp, java.math.BigDecimal rate) {
+        return providerPayoutFee(method, engine.withdrawalSentAmount(mp, rate));
+    }
+
+    private WithdrawalQuote quoteFor(Long userId, String method, long amount) {
+        java.math.BigDecimal rate = rateOf(userId);
+        WithdrawalPlan plan = engine.previewWithdrawal(userId, amount, rate, feeFor(method, amount, rate));
+        var r = plan.result();
+        return new WithdrawalQuote(amount, rate, r.commission(), r.providerFee(), Math.max(0, r.received()), r.refused() ? 0 : amount,
+                r.sdAfter(), !r.refused(), r.refused() ? r.refusalReason() : null, maxWithdrawal(userId, method, rate), MIN_AMOUNT);
+    }
+
+    /** Plus grand retrait possible maintenant par ce moyen ; 0 si aucun. */
+    private long maxWithdrawal(Long userId, String method, java.math.BigDecimal rate) {
+        return engine.maxWithdrawal(userId, MIN_AMOUNT, rate, sent -> providerPayoutFee(method, sent));
     }
 
     /** Refus de retrait avec, pour l'utilisateur, le montant qu'il peut retirer (jamais le motif ni SP). */
     private BusinessException withdrawalRefused(Long userId, String method) {
-        long max = maxWithdrawal(userId, method);
+        long max = maxWithdrawal(userId, method, rateOf(userId));
         return max >= MIN_AMOUNT
                 ? BusinessException.unprocessable("WITHDRAWAL_IMPOSSIBLE",
                         "Your available balance does not allow this withdrawal. Enter a lower amount.")
@@ -200,28 +210,29 @@ public class PayoutService {
             throw BusinessException.unprocessable("DESTINATION_NOT_VERIFIED", "Destination must be verified first");
         }
         PaymentProviderAdapter provider = providers.forMethod(d.getMethod());
-        long providerFee = providerPayoutFee(d.getMethod(), amount);
+        java.math.BigDecimal rate = rateOf(userId);
+        long providerFee = feeFor(d.getMethod(), amount, rate);
         Instant now = Instant.now(clock);
-        // MP couvre l'envoi et la commission de SasPay : le bénéficiaire reçoit MR = MP - commission.
+        // MP est débité du solde ; KIFAA garde sa commission ; SasPay reçoit MP - commission et y prélève la sienne.
         Payout p = payouts.save(new Payout("PO-" + Hashing.alnumCode(12), idempotencyKey, userId, destinationId, amount, providerFee,
                 env.financial(), now));
         WithdrawalPlan plan;
         try {
-            plan = engine.reserveWithdrawal(userId, p.getReference(), amount, providerFee);
+            plan = engine.reserveWithdrawal(userId, p.getReference(), amount, rate, providerFee);
         } catch (BusinessException e) {
             throw "WITHDRAWAL_IMPOSSIBLE".equals(e.getCode()) ? withdrawalRefused(userId, d.getMethod()) : e;
         }
-        p.applyEngine(plan.result().mr(), plan.result().sdDebit(), plan.result().cp(), plan.version().getId());
+        p.applyEngine(plan.result().sentAmount(), plan.result().received(), amount, plan.result().commission(), plan.version().getId());
         PaymentProviderAdapter.InitResult init;
         try {
             init = provider.initiatePayout(new PaymentProviderAdapter.PayoutRequest(d.getMethod(), p.getReference(),
-                    userId + "-" + idempotencyKey, amount, crypto.decrypt(d.getAccountEncrypted()), d.getHolderName()));
+                    userId + "-" + idempotencyKey, plan.result().sentAmount(), crypto.decrypt(d.getAccountEncrypted()), d.getHolderName()));
         } catch (PaymentProviderAdapter.ProviderException e) {
             throw com.kifaa.payment.service.PaymentService.providerError(e); // annule aussi la réservation
         }
         p.sent(init.providerReference(), now);
-        audit.log(userId, "PAYOUT_REQUESTED", "Payout", p.getId(), "MP=" + amount + " providerFee=" + providerFee + " MR="
-                + plan.result().mr() + " debited=" + plan.result().sdDebit() + " scenario=" + plan.result().scenario());
+        audit.log(userId, "PAYOUT_REQUESTED", "Payout", p.getId(), "MP=" + amount + " commission=" + plan.result().commission()
+                + " sent=" + plan.result().sentAmount() + " providerFee=" + providerFee + " received=" + plan.result().received());
         return p;
     }
 
@@ -286,7 +297,7 @@ public class PayoutService {
         }
         String label = switch (method) { case "MTN_MOMO" -> "MTN Mobile Money"; case "ORANGE_MONEY" -> "Orange Money"; default -> "carte"; };
         String detail = "Retrait demandé : " + fcfa(amount) + " vers " + label + " " + maskAccount(clean)
-                + " (commission SasPay " + fcfa(q.providerFee()) + ", montant reçu " + fcfa(q.realAmount()) + ", débité de votre solde "
+                + " (commission KIFAA " + fcfa(q.commission()) + ", commission SasPay " + fcfa(q.providerFee()) + ", montant reçu " + fcfa(q.realAmount()) + ", débité de votre solde "
                 + fcfa(q.debited()) + "). Saisissez ce code dans KIFAA pour confirmer."
                 + " Si vous n'êtes pas à l'origine de cette demande, ne communiquez pas ce code et changez votre mot de passe.";
         otp.issue(u, Purpose.PAYOUT_CONFIRMATION, Channel.EMAIL, directContext(method, clean, amount),
@@ -364,7 +375,7 @@ public class PayoutService {
         }
         Instant now = Instant.now(clock);
         // Frais ajoutés par le prestataire (ADD_ON) : la notification porte le montant envoyé au bénéficiaire (MR), pas MP.
-        long expected = "ADD_ON".equals(ev.feeMode()) && p.getRealAmount() != null ? p.getRealAmount() : p.getAmount();
+        long expected = "ADD_ON".equals(ev.feeMode()) && p.getRealAmount() != null ? p.getRealAmount() : p.sentToProvider();
         if (outcome == Outcome.UNKNOWN || amount != expected) {
             p.setStatus(Payout.Status.UNKNOWN, now); // jamais de relance aveugle : rapprochement manuel
             audit.log(null, "PAYOUT_UNCERTAIN", "Payout", p.getId(), "outcome=" + outcome + " amount=" + amount);
@@ -375,7 +386,7 @@ public class PayoutService {
             p.recordActualProviderFee(actualFee);
             if (p.getRuleVersionId() != null) {
                 boolean mismatch = engine.settleWithdrawal(p.getUserId(), p.getReference(), p.getProviderReference(), providerCode,
-                        p.getAmount(), p.getFee(), actualFee);
+                        p.sentToProvider(), p.getFee(), actualFee);
                 if (mismatch) { // signalé pour rapprochement, jamais corrigé automatiquement
                     audit.log(null, "PAYOUT_FEE_MISMATCH", "Payout", p.getId(), "estimated=" + p.getFee() + " actual=" + actualFee);
                 }

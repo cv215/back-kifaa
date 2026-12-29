@@ -291,68 +291,76 @@ class FinancialEngineIT {
 
     @Test
     @Order(3)
-    void withdrawalScenariosAbc() {
+    void withdrawalTakesTwoPercentForClientsThenTheProviderFee() {
         Long u = newUser("withd");
         deposit(newUser("liquidity"), 500_000); // liquidité chez le prestataire simulé
-        deposit(u, 100_000); // SD 100 000, SP 98 250
+        deposit(u, 100_000);
+        assertThat(sd(u)).as("dépôt : le montant confirmé est crédité tel quel").isEqualTo(100_000);
         Long dest = sandboxDestination(u);
         long sa = engine.administrativeBalance();
 
-        // Scénario A : MP 100 100 → commission 1 752 → MR 98 348 > SP : refus, rien ne change.
+        // minimum 3 000 FCFA
+        assertThatThrownBy(() -> payouts.quote(u, dest, 2_999))
+                .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo("PAYOUT_BELOW_MINIMUM"));
+        // plus que le solde : refus, rien ne change
         assertThatThrownBy(() -> payouts.request(u, "po-" + UUID.randomUUID(), dest, 100_100))
                 .isInstanceOfSatisfying(BusinessException.class, e -> assertThat(e.getCode()).isEqualTo("WITHDRAWAL_IMPOSSIBLE"));
         assertThat(sd(u)).isEqualTo(100_000);
-        assertThat(sp(u)).isEqualTo(98_250);
         assertThat(payouts.quote(u, dest, 100_100).allowed()).isFalse();
         assertThat(payouts.quote(u, dest, 100_100).refusalReason()).isEqualTo("INSUFFICIENT_BALANCE");
 
-        // Scénario B : MP 50 000 → commission 875 → MR 49 125 ; 1 % de SD = 1 000.
-        var q = payouts.quote(u, dest, 50_000);
-        assertThat(q.realAmount()).isEqualTo(49_125);
-        assertThat(q.onePercent()).isEqualTo(1_000);
-        assertThat(q.debited()).isEqualTo(50_125);
+        // aperçu d'un retrait de 3 000 : 2 % KIFAA = 60 ; SasPay reçoit 2 940 et prélève 1,75 % = 51 ; reçu 2 889
+        var q3 = payouts.quote(u, dest, 3_000);
+        assertThat(q3.commissionRate()).isEqualByComparingTo("2");
+        assertThat(q3.commission()).isEqualTo(60);
+        assertThat(q3.providerFee()).isEqualTo(51);
+        assertThat(q3.realAmount()).isEqualTo(2_889).isLessThan(3_000);
+        assertThat(q3.debited()).isEqualTo(3_000);
+        assertThat(q3.balanceAfter()).isEqualTo(97_000);
+        assertThat(q3.minAmount()).isEqualTo(3_000);
+        assertThat(q3.maxAmount()).isEqualTo(100_000);
+
+        // retrait de 50 000 : commission 1 000 ; envoyé 49 000 ; commission SasPay 858 ; reçu 48 142
         String key = "po-" + UUID.randomUUID();
         Payout b = payouts.request(u, key, dest, 50_000);
         assertThat(payouts.request(u, key, dest, 50_000).getReference()).as("idempotent").isEqualTo(b.getReference());
-        assertThat(sd(u)).as("SD = SD - (MR + 1/100 × SD)").isEqualTo(49_875);
-        assertThat(sp(u)).as("SP = SP - MR (CP = 0 car SP - SD < 0)").isEqualTo(49_125);
-        assertThat(engine.administrativeBalance()).isEqualTo(sa);
-        assertThat(b.getRealAmount()).isEqualTo(49_125);
+        assertThat(sd(u)).as("seul le montant saisi est débité").isEqualTo(50_000);
+        assertThat(engine.administrativeBalance() - sa).as("commission KIFAA").isEqualTo(1_000);
+        assertThat(b.getRealAmount()).isEqualTo(48_142);
+        assertThat(b.sentToProvider()).isEqualTo(49_000);
+        assertThat(b.getFee()).isEqualTo(858);
         payments.simulate(u, b.getReference(), Outcome.SUCCEEDED);
         assertThat(count("SELECT COUNT(*) FROM financial_operations WHERE reference = ? AND status = 'SETTLED'", b.getReference())).isEqualTo(1L);
+        assertThat(count("SELECT COUNT(*) FROM payouts WHERE reference = ? AND status = 'CONFIRMED'", b.getReference())).isEqualTo(1L);
 
-        // Scénario C : MP 50 000 → MR 49 125 = SP → SD = 0, SP = 0, CP = 0.
+        // tout le solde restant peut être retiré ; en cas d'échec tout est rétabli (solde et commission)
         Payout c = payouts.request(u, "po-" + UUID.randomUUID(), dest, 50_000);
         assertThat(sd(u)).isZero();
-        assertThat(sp(u)).isZero();
-        assertThat(jdbc.queryForObject("SELECT scenario FROM financial_operations WHERE operation_type = 'WITHDRAWAL' AND reference = ?",
-                String.class, c.getReference())).isEqualTo("C_TOTAL");
-        // Échec du décaissement : tout est rétabli (SD, SP, SA).
+        assertThat(engine.administrativeBalance() - sa).isEqualTo(2_000);
         payments.simulate(u, c.getReference(), Outcome.FAILED);
-        assertThat(sd(u)).isEqualTo(49_875);
-        assertThat(sp(u)).isEqualTo(49_125);
-        assertThat(engine.administrativeBalance()).isEqualTo(sa);
+        assertThat(sd(u)).isEqualTo(50_000);
+        assertThat(engine.administrativeBalance() - sa).isEqualTo(1_000);
         assertThat(ledger.globalImbalance()).isZero();
     }
 
     @Test
     @Order(4)
-    void withdrawalCommissionGoesToAdministrativeBalance() {
-        Long sender = newUser("src");
-        Long u = newUser("cpw");
-        deposit(sender, 300_000);
-        transfers.execute(sender, "tr-" + UUID.randomUUID(), users.findById(u).orElseThrow().getUserCode(), 100_000);
-        assertThat(sd(u)).isEqualTo(100_000);
-        assertThat(sp(u)).isEqualTo(100_000);
+    void businessWithdrawalTakesOnePercent() {
+        Long u = newUser("biz");
+        jdbc.update("UPDATE users SET account_type = 'BUSINESS' WHERE id = ?", u);
+        deposit(u, 20_000);
         Long dest = sandboxDestination(u);
         long sa = engine.administrativeBalance();
-        // MP 10 000 → commission 175 → MR 9 825 ; 1 % = 1 000 ; SD 89 175 ; SP formule 90 175 ; CP = 1 000.
-        payouts.request(u, "po-" + UUID.randomUUID(), dest, 10_000);
-        assertThat(sd(u)).isEqualTo(89_175);
-        assertThat(engine.administrativeBalance() - sa).as("CP = SP - SD au solde administratif").isEqualTo(1_000);
+        // 1 % de 10 000 = 100 ; envoyé 9 900 ; commission SasPay 173 ; reçu 9 727
+        Payout p = payouts.request(u, "po-" + UUID.randomUUID(), dest, 10_000);
+        assertThat(sd(u)).isEqualTo(10_000);
+        assertThat(engine.administrativeBalance() - sa).isEqualTo(100);
+        assertThat(p.getRealAmount()).isEqualTo(9_727);
         Map<String, Object> op = jdbc.queryForMap("SELECT * FROM financial_operations WHERE operation_type = 'WITHDRAWAL' AND user_id = ?", u);
-        assertThat(((Number) op.get("kifaa_commission")).longValue()).isEqualTo(1_000);
-        assertThat(((Number) op.get("sp_formula")).longValue()).isEqualTo(90_175);
+        assertThat(((Number) op.get("kifaa_commission")).longValue()).isEqualTo(100);
+        assertThat(((Number) op.get("provider_fee")).longValue()).isEqualTo(173);
+        assertThat(((Number) op.get("real_amount")).longValue()).isEqualTo(9_727);
+        assertThat(((Number) op.get("debited_amount")).longValue()).isEqualTo(10_000);
         assertThat(ledger.globalImbalance()).isZero();
     }
 

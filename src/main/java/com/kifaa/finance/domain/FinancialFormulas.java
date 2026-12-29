@@ -20,7 +20,7 @@ public final class FinancialFormulas {
     public static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
     /** CP sur un dépôt. */
     public static final BigDecimal DEPOSIT_COMMISSION_PERCENT = BigDecimal.ZERO;
-    /** Déduction de retrait : 1/100 × SD (SD avant l'opération). */
+    /** Ancienne déduction de retrait (1/100 × SD), conservée pour l'historique des versions de règles. */
     public static final BigDecimal WITHDRAWAL_DEDUCTION_PERCENT = BigDecimal.ONE;
     /** CP sur un transfert : 1,5/100 × MT. */
     public static final BigDecimal TRANSFER_COMMISSION_PERCENT = new BigDecimal("1.5");
@@ -59,79 +59,49 @@ public final class FinancialFormulas {
 
     // ------------------------------------------------------------------ retrait
 
-    public enum WithdrawalScenario {
-        /** SP - MR &lt; 0 : retrait impossible. */
-        A_REFUSED,
-        /** SP - MR &gt; 0 : retrait possible avec solde restant. */
-        B_PARTIAL,
-        /** SP - MR = 0 : retrait total. */
-        C_TOTAL
-    }
+    /** Montant minimal d'un retrait (FCFA). */
+    public static final long MIN_WITHDRAWAL = 3_000;
+    /** Commission KIFAA sur un retrait : comptes clients et fournisseurs (particuliers). */
+    public static final BigDecimal WITHDRAWAL_RATE_INDIVIDUAL = new BigDecimal("2");
+    /** Commission KIFAA sur un retrait : comptes entreprise. */
+    public static final BigDecimal WITHDRAWAL_RATE_BUSINESS = BigDecimal.ONE;
 
     /**
-     * @param sdDebit   montant retiré de SD (SD avant - SD après)
-     * @param spFormula SP après la formule (scénario B : SP - MR)
-     * @param spAfter   SP conservé après l'opération : SP formule - CP (la commission prélevée n'appartient plus au client ;
-     *                  sans cette déduction, la même somme générerait de nouveau une CP au retrait suivant)
-     * @param refusalReason null si accepté ; SP_INSUFFICIENT (scénario A) ou SD_WOULD_BE_NEGATIVE
+     * @param mp         montant saisi par le client, débité de son solde disponible
+     * @param commission commission KIFAA = taux × MP
+     * @param sentAmount montant envoyé à SasPay = MP - commission (SasPay y prélève sa commission)
+     * @param providerFee commission SasPay sur le montant envoyé
+     * @param received   montant reçu par le client = MP - commission - commission SasPay (toujours &lt; MP)
+     * @param refusalReason null si accepté ; INSUFFICIENT_BALANCE (MP &gt; SD) ou AMOUNT_TOO_LOW (rien à recevoir)
      */
-    public record WithdrawalResult(WithdrawalScenario scenario, long mr, long onePercentOfSd, long sdAfter, long sdDebit,
-                                   long spFormula, long cp, long spAfter, String refusalReason) {
+    public record WithdrawalResult(long mp, BigDecimal rate, long commission, long sentAmount, long providerFee, long received,
+                                   long sdAfter, String refusalReason) {
         public boolean refused() {
             return refusalReason != null;
         }
     }
 
-    /**
-     * Retrait. Scénario A (SP - MR &lt; 0) : refus. Scénario C (SP - MR = 0) : SD = 0, SP = 0, CP = 0.
-     * Scénario B (SP - MR &gt; 0) : SD = SD - (MR + 1/100 × SD) ; SP = SP - MR ; CP = SP - SD si &gt; 0 sinon 0
-     * (SP et SD après mise à jour). Garde-fou : refus si le nouveau SD serait négatif (aucun solde client négatif).
-     */
-    public static WithdrawalResult withdrawal(long sd, long sp, long mr, RoundingMode mode) {
-        if (mr <= 0) {
-            throw new IllegalArgumentException("MR must be positive");
-        }
-        long diff = sp - mr;
-        if (diff < 0) {
-            return new WithdrawalResult(WithdrawalScenario.A_REFUSED, mr, 0, sd, 0, sp, 0, sp, "SP_INSUFFICIENT");
-        }
-        if (diff == 0) {
-            return new WithdrawalResult(WithdrawalScenario.C_TOTAL, mr, 0, 0, sd, 0, 0, 0, null);
-        }
-        long onePct = percentOf(sd, WITHDRAWAL_DEDUCTION_PERCENT, mode);
-        long sdAfter = sd - (mr + onePct);
-        long spFormula = sp - mr;
-        if (sdAfter < 0) {
-            return new WithdrawalResult(WithdrawalScenario.B_PARTIAL, mr, onePct, sd, 0, sp, 0, sp, "SD_WOULD_BE_NEGATIVE");
-        }
-        long cp = spFormula - sdAfter > 0 ? spFormula - sdAfter : 0;
-        return new WithdrawalResult(WithdrawalScenario.B_PARTIAL, mr, onePct, sdAfter, sd - sdAfter, spFormula, cp, spFormula - cp, null);
+    /** Commission KIFAA d'un retrait de MP. */
+    public static long withdrawalCommission(long mp, BigDecimal rate, RoundingMode mode) {
+        return percentOf(mp, rate, mode);
     }
 
     /**
-     * Plus grand montant de retrait MP (au moins {@code min}) que {@link #withdrawal} accepte, la commission SasPay
-     * dépendant de MP (MR = MP - commission). Mêmes formules que la réservation : le montant annoncé est toujours accepté.
-     * Renvoie 0 si aucun montant n'est possible.
+     * Retrait : SD = SD - MP ; KIFAA garde taux × MP ; SasPay reçoit MP - commission et y prélève sa propre commission ;
+     * le client reçoit MP - commission KIFAA - commission SasPay. Refus si MP &gt; SD (aucun solde négatif) ou si le
+     * montant à recevoir serait nul.
+     *
+     * @param providerFee commission SasPay calculée sur {@code mp - withdrawalCommission(mp, rate, mode)}
      */
-    public static long maxWithdrawal(long sd, long sp, long min, java.util.function.LongUnaryOperator providerFee, RoundingMode mode) {
-        if (sd <= 0 || sp <= 0) {
-            return 0;
+    public static WithdrawalResult withdrawal(long sd, long mp, BigDecimal rate, long providerFee, RoundingMode mode) {
+        if (mp <= 0 || providerFee < 0) {
+            throw new IllegalArgumentException("Invalid withdrawal amounts");
         }
-        long hi = sp + sp / 5 + 10_000; // au-delà, MR dépasse forcément SP
-        // Cas général (scénario B : il reste un solde) : MR ≤ SP - 1 et SD - (MR + 1 % de SD) ≥ 0, croissant avec MP.
-        long partial = largest(min, hi, mp -> {
-            WithdrawalResult r = tryWithdrawal(sd, sp, mp, providerFee, mode);
-            return r != null && !r.refused() && r.scenario() == WithdrawalScenario.B_PARTIAL;
-        });
-        // Retrait total (scénario C) : MR exactement égal à SP.
-        long total = largest(min, hi, mp -> {
-            WithdrawalResult r = tryWithdrawal(sd, sp, mp, providerFee, mode);
-            return r != null && r.mr() <= sp;
-        });
-        WithdrawalResult t = total == 0 ? null : tryWithdrawal(sd, sp, total, providerFee, mode);
-        long best = t != null && !t.refused() ? Math.max(partial, total) : partial;
-        WithdrawalResult check = best == 0 ? null : tryWithdrawal(sd, sp, best, providerFee, mode);
-        return check != null && !check.refused() ? best : 0;
+        long commission = withdrawalCommission(mp, rate, mode);
+        long sent = mp - commission;
+        long received = sent - providerFee;
+        String refusal = mp > sd ? "INSUFFICIENT_BALANCE" : received <= 0 ? "AMOUNT_TOO_LOW" : null;
+        return new WithdrawalResult(mp, rate, commission, sent, providerFee, received, refusal == null ? sd - mp : sd, refusal);
     }
 
     /** Plus grand montant de transfert MT que {@link #transfer} accepte (frais p × MT compris) ; 0 si aucun. */
@@ -140,12 +110,6 @@ public final class FinancialFormulas {
             return 0;
         }
         return largest(1, Math.min(sdf, spf), mt -> !transfer(sdf, spf, 0, 0, mt, p, mode).refused());
-    }
-
-    private static WithdrawalResult tryWithdrawal(long sd, long sp, long mp, java.util.function.LongUnaryOperator fee, RoundingMode mode) {
-        long f = fee.applyAsLong(mp);
-        long mr = mp - f;
-        return f < 0 || mr <= 0 ? null : withdrawal(sd, sp, mr, mode);
     }
 
     /** Plus grande valeur de [lo, hi] vérifiant {@code ok} (supposé vrai jusqu'à un seuil, puis faux) ; 0 si aucune. */

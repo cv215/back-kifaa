@@ -65,6 +65,10 @@ public class Payout {
     private Instant updatedAt;
 
     /** MR : montant réellement retirable (MP - commission SasPay estimée avant envoi). */
+    /** Montant envoyé au prestataire (MP - commission KIFAA) ; null pour les retraits antérieurs (envoi de MP). */
+    @Column(name = "sent_amount")
+    private Long sentAmount;
+
     @Column(name = "real_amount")
     private Long realAmount;
 
@@ -115,7 +119,8 @@ public class Payout {
     }
 
     /** Montants du moteur financier, fixés à la réservation (fee = commission SasPay estimée). */
-    public void applyEngine(long realAmount, long debitedAmount, long kifaaCommission, Long ruleVersionId) {
+    public void applyEngine(long sentAmount, long realAmount, long debitedAmount, long kifaaCommission, Long ruleVersionId) {
+        this.sentAmount = sentAmount;
         this.realAmount = realAmount;
         this.debitedAmount = debitedAmount;
         this.kifaaCommission = kifaaCommission;
@@ -137,6 +142,8 @@ public class Payout {
     public long getAmount() { return amount; }
     public long getFee() { return fee; }
     public Long getRealAmount() { return realAmount; }
+    /** Montant envoyé au prestataire (MP pour un retrait antérieur à la commission sur retrait). */
+    public long sentToProvider() { return sentAmount != null ? sentAmount : amount; }
     public Long getDebitedAmount() { return debitedAmount; }
     public Long getKifaaCommission() { return kifaaCommission; }
     public Long getActualProviderFee() { return actualProviderFee; }

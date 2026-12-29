@@ -47,8 +47,7 @@ public class FinancialEngine {
     public record Balances(long sd, long sp, long uncoveredProviderFees) {
     }
 
-    public record WithdrawalPlan(long mp, long providerFee, WithdrawalResult result, long sdBefore, long spBefore,
-                                 FinancialRuleVersion version) {
+    public record WithdrawalPlan(WithdrawalResult result, long sdBefore, FinancialRuleVersion version) {
     }
 
     public record TransferPlan(String senderType, TransferResult result, long sdBefore, long spBefore,
@@ -263,80 +262,82 @@ public class FinancialEngine {
 
     // ================================================================== retrait
 
-    /** Simulation sans verrou (aperçu à l'écran) : aucun solde modifié. */
-    @Transactional(readOnly = true)
-    public WithdrawalPlan previewWithdrawal(Long userId, long mp, long providerFee) {
-        FinancialRuleVersion v = rules.requireActive();
-        Balances b = balances(userId);
-        return new WithdrawalPlan(mp, providerFee, FinancialFormulas.withdrawal(b.sd(), b.sp(), mr(mp, providerFee), v.rounding()),
-                b.sd(), b.sp(), v);
+    /** Commission KIFAA d'un retrait selon le type de compte : 2 % client / fournisseur, 1 % entreprise. */
+    public static BigDecimal withdrawalRate(User.AccountType type) {
+        return type == User.AccountType.BUSINESS ? FinancialFormulas.WITHDRAWAL_RATE_BUSINESS : FinancialFormulas.WITHDRAWAL_RATE_INDIVIDUAL;
     }
 
-    /** Plus grand retrait possible maintenant (mêmes formules que la réservation), sans verrou ; 0 si aucun. */
+    /** Montant envoyé à SasPay pour un retrait de MP (MP - commission KIFAA), base de la commission SasPay. */
+    public long withdrawalSentAmount(long mp, BigDecimal rate) {
+        return mp - FinancialFormulas.withdrawalCommission(mp, rate, rules.requireActive().rounding());
+    }
+
+    /** Simulation sans verrou (aperçu à l'écran) : aucun solde modifié. */
     @Transactional(readOnly = true)
-    public long maxWithdrawal(Long userId, long min, java.util.function.LongUnaryOperator providerFee) {
+    public WithdrawalPlan previewWithdrawal(Long userId, long mp, BigDecimal rate, long providerFee) {
         FinancialRuleVersion v = rules.requireActive();
-        Balances b = balances(userId);
-        return FinancialFormulas.maxWithdrawal(b.sd(), b.sp(), min, providerFee, v.rounding());
+        long sd = ledger.userBalance(userId, AccountKind.USER_AVAILABLE);
+        return new WithdrawalPlan(FinancialFormulas.withdrawal(sd, mp, rate, providerFee, v.rounding()), sd, v);
+    }
+
+    /** Plus grand retrait possible maintenant : tout le solde disponible s'il laisse un montant à recevoir ; 0 sinon. */
+    @Transactional(readOnly = true)
+    public long maxWithdrawal(Long userId, long min, BigDecimal rate, java.util.function.LongUnaryOperator providerFeeOnSent) {
+        FinancialRuleVersion v = rules.requireActive();
+        long sd = ledger.userBalance(userId, AccountKind.USER_AVAILABLE);
+        if (sd < min) {
+            return 0;
+        }
+        long sent = sd - FinancialFormulas.withdrawalCommission(sd, rate, v.rounding());
+        return FinancialFormulas.withdrawal(sd, sd, rate, providerFeeOnSent.applyAsLong(sent), v.rounding()).refused() ? 0 : sd;
     }
 
     /**
-     * Réserve un retrait (une seule opération cohérente) : vérifie les soldes sous verrou, refuse sans rien modifier
-     * (scénario A ou SD négatif), sinon applique le scénario B ou C, crédite CP au solde administratif et met de côté MP
-     * pour le décaissement.
+     * Réserve un retrait sous verrou : SD - MP ; la commission KIFAA va au solde administratif ; MP - commission est mis de
+     * côté pour SasPay (qui y prélève sa commission). Refus sans rien modifier si MP dépasse SD.
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public WithdrawalPlan reserveWithdrawal(Long userId, String reference, long mp, long providerFee) {
+    public WithdrawalPlan reserveWithdrawal(Long userId, String reference, long mp, BigDecimal rate, long providerFee) {
         FinancialRuleVersion v = rules.requireActive();
         long unc = lockState(userId);
         long sd = ledger.lockedUserBalance(userId, AccountKind.USER_AVAILABLE);
-        long sp = sd - unc;
-        WithdrawalResult r = FinancialFormulas.withdrawal(sd, sp, mr(mp, providerFee), v.rounding());
+        WithdrawalResult r = FinancialFormulas.withdrawal(sd, mp, rate, providerFee, v.rounding());
         if (r.refused()) {
             log.info("Withdrawal refused user={} ref={} reason={}", userId, reference, r.refusalReason());
-            throw BusinessException.unprocessable("WITHDRAWAL_IMPOSSIBLE",
+            throw BusinessException.unprocessable("AMOUNT_TOO_LOW".equals(r.refusalReason()) ? "WITHDRAWAL_AMOUNT_TOO_LOW" : "WITHDRAWAL_IMPOSSIBLE",
                     "Your available balance does not allow this withdrawal. Enter a lower amount.");
         }
-        // SD baisse de sdDebit ; MP part chez SasPay ; CP au solde administratif ; le reste (1/100 × SD - CP - commission
-        // SasPay du retrait) régularise les frais SasPay pris en charge par KIFAA.
-        long toFees = r.sdDebit() - mp - r.cp();
-        JournalDraft j = new JournalDraft("PAYOUT_RESERVATION", "payout-reserve:" + reference, "Payout " + reference)
-                .debit(ledger.userAccount(userId, AccountKind.USER_AVAILABLE), r.sdDebit())
-                .credit(ledger.userAccount(userId, AccountKind.USER_PENDING_PAYOUT), mp)
-                .credit(ledger.platformCommissionAccount(), r.cp());
-        if (toFees >= 0) {
-            j.credit(ledger.platformProviderFeesAccount(), toFees);
-        } else {
-            j.debit(ledger.platformProviderFeesAccount(), -toFees);
-        }
-        ledger.post(j, null, reference, userId);
-        setUncovered(userId, r.sdAfter() - r.spAfter());
+        ledger.post(new JournalDraft("PAYOUT_RESERVATION", "payout-reserve:" + reference, "Payout " + reference)
+                .debit(ledger.userAccount(userId, AccountKind.USER_AVAILABLE), mp)
+                .credit(ledger.userAccount(userId, AccountKind.USER_PENDING_PAYOUT), r.sentAmount())
+                .credit(ledger.platformCommissionAccount(), r.commission()), null, reference, userId);
+        long uncAfter = Math.min(unc, r.sdAfter());
+        setUncovered(userId, uncAfter);
         Map<String, Object> op = base("WITHDRAWAL", reference, null, userId, mp, v.getId());
-        op.put("scenario", r.scenario().name());
+        op.put("scenario", "COMMISSION_" + r.rate().stripTrailingZeros().toPlainString() + "PCT");
         op.put("provider_fee", providerFee);
-        op.put("real_amount", r.mr());
-        op.put("deduction_one_pct", r.onePercentOfSd());
-        op.put("debited_amount", r.sdDebit());
-        op.put("credited_amount", r.mr());
-        op.put("kifaa_commission", r.cp());
+        op.put("real_amount", r.received());
+        op.put("debited_amount", mp);
+        op.put("credited_amount", r.received());
+        op.put("kifaa_commission", r.commission());
         op.put("sd_before", sd);
         op.put("sd_after", r.sdAfter());
-        op.put("sp_before", sp);
-        op.put("sp_formula", r.spFormula());
-        op.put("sp_after", r.spAfter());
+        op.put("sp_before", sd - unc);
+        op.put("sp_after", r.sdAfter() - uncAfter);
         op.put("sa_after", administrativeBalance());
         op.put("status", "RESERVED");
         record(op);
-        return new WithdrawalPlan(mp, providerFee, r, sd, sp, v);
+        return new WithdrawalPlan(r, sd, v);
     }
 
     /** Décaissement confirmé par SasPay : MP quitte le compte prestataire ; écart de commission signalé, jamais corrigé en silence. */
     @Transactional(propagation = Propagation.MANDATORY)
-    public boolean settleWithdrawal(Long userId, String reference, String providerReference, String providerCode, long mp,
+    public boolean settleWithdrawal(Long userId, String reference, String providerReference, String providerCode, long sent,
                                     long estimatedFee, Long actualFee) {
+        long mp = sent;
         ledger.post(new JournalDraft("PAYOUT_SETTLEMENT", "payout-settle:" + reference, "Payout " + reference)
-                .debit(ledger.userAccount(userId, AccountKind.USER_PENDING_PAYOUT), mp)
-                .credit(ledger.providerClearingAccount(providerCode), mp), null, reference, null);
+                .debit(ledger.userAccount(userId, AccountKind.USER_PENDING_PAYOUT), sent)
+                .credit(ledger.providerClearingAccount(providerCode), sent), null, reference, null);
         boolean mismatch = actualFee != null && actualFee != estimatedFee;
         Balances b = balances(userId);
         Map<String, Object> op = base("WITHDRAWAL_SETTLED", reference, providerReference, userId, mp, null);
@@ -482,15 +483,6 @@ public class FinancialEngine {
     }
 
     // ================================================================== outils
-
-    /** MR = MP - commission SasPay (le bénéficiaire reçoit MP moins la commission). */
-    static long mr(long mp, long providerFee) {
-        long mr = mp - providerFee;
-        if (providerFee < 0 || mr <= 0) {
-            throw BusinessException.unprocessable("WITHDRAWAL_AMOUNT_TOO_LOW", "Amount does not cover the provider fee");
-        }
-        return mr;
-    }
 
     /** Crée au besoin puis verrouille l'état réel du compte ; renvoie les frais SasPay non recouvrés. */
     private long lockState(Long userId) {

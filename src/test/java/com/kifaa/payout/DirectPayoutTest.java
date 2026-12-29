@@ -53,11 +53,14 @@ class DirectPayoutTest {
         when(guard.requireEligible(1L, false)).thenReturn(user);
         when(users.findById(1L)).thenReturn(Optional.of(user));
         PaymentProviderAdapter provider = mock(PaymentProviderAdapter.class);
-        when(provider.estimatePayoutFee("MTN_MOMO", 125_000)).thenReturn(java.util.OptionalLong.of(1_875L));
+        when(user.getAccountType()).thenReturn(User.AccountType.INDIVIDUAL);
+        // client : commission KIFAA 2 % de 125 000 = 2 500 ; SasPay reçoit 122 500 et y prélève 1 838 ; reçu 120 662
+        java.math.BigDecimal rate = FinancialFormulas.WITHDRAWAL_RATE_INDIVIDUAL;
+        when(engine.withdrawalSentAmount(125_000, rate)).thenReturn(122_500L);
+        when(provider.estimatePayoutFee("MTN_MOMO", 122_500)).thenReturn(java.util.OptionalLong.of(1_838L));
         when(providers.forMethod("MTN_MOMO")).thenReturn(provider);
-        // SD = SP = 200 000 ; MR = 125 000 - 1 875 = 123 125 ; scénario B.
-        when(engine.previewWithdrawal(1L, 125_000, 1_875)).thenReturn(new FinancialEngine.WithdrawalPlan(125_000, 1_875,
-                FinancialFormulas.withdrawal(200_000, 200_000, 123_125, java.math.RoundingMode.HALF_UP), 200_000, 200_000, null));
+        when(engine.previewWithdrawal(1L, 125_000, rate, 1_838)).thenReturn(new FinancialEngine.WithdrawalPlan(
+                FinancialFormulas.withdrawal(200_000, 125_000, rate, 1_838, java.math.RoundingMode.HALF_UP), 200_000, null));
     }
 
     @Test
@@ -85,8 +88,8 @@ class DirectPayoutTest {
         ArgumentCaptor<String> context = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> detail = ArgumentCaptor.forClass(String.class);
         verify(otp).issue(eq(user), eq(Purpose.PAYOUT_CONFIRMATION), eq(Channel.EMAIL), context.capture(), anyString(), detail.capture());
-        assertThat(detail.getValue()).contains("125 000 FCFA").contains("•••3456").contains("1 875 FCFA")
-                .contains("123 125 FCFA").doesNotContainPattern("\\d{6}");
+        assertThat(detail.getValue()).contains("125 000 FCFA").contains("•••3456").contains("2 500 FCFA").contains("1 838 FCFA")
+                .contains("120 662 FCFA").doesNotContainPattern("\\d{6}");
 
         // le même code ne vaut que pour ce numéro et ce montant
         service.verifyDirectCode(1L, "MTN_MOMO", "+237690123456", 125_000, "123456");
@@ -103,6 +106,6 @@ class DirectPayoutTest {
         assertThatThrownBy(() -> service.sendDirectCode(1L, "MTN_MOMO", "+237690123456", PayoutService.MIN_AMOUNT - 1))
                 .isInstanceOf(BusinessException.class).extracting("code").isEqualTo("PAYOUT_BELOW_MINIMUM");
         verify(otp, never()).issue(any(), any(), any(), anyString(), anyString(), anyString());
-        verify(engine, never()).previewWithdrawal(any(), anyLong(), anyLong());
+        verify(engine, never()).previewWithdrawal(any(), anyLong(), any(), anyLong());
     }
 }

@@ -3,7 +3,6 @@ package com.kifaa.finance.domain;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.kifaa.finance.domain.FinancialFormulas.WithdrawalScenario;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import org.junit.jupiter.api.Test;
@@ -31,55 +30,42 @@ class FinancialFormulasTest {
     // ---------------------------------------------------------------- retrait
 
     @Test
-    void withdrawalScenarioA_spMinusMrNegative_isRefusedWithoutChange() {
-        var w = FinancialFormulas.withdrawal(100_000, 98_250, 98_251, R);
-        assertThat(w.scenario()).isEqualTo(WithdrawalScenario.A_REFUSED);
-        assertThat(w.refused()).isTrue();
-        assertThat(w.sdAfter()).isEqualTo(100_000);
-        assertThat(w.spAfter()).isEqualTo(98_250);
-        assertThat(w.cp()).isZero();
+    void withdrawalOf3000ByAClientTakes2PercentForKifaaThenTheSasPayFee() {
+        // client / fournisseur : 2 % de 3 000 = 60 ; SasPay reçoit 2 940 et y prélève (ex.) 60 ; le client reçoit 2 880
+        var w = FinancialFormulas.withdrawal(10_000, 3_000, FinancialFormulas.WITHDRAWAL_RATE_INDIVIDUAL, 60, R);
+        assertThat(w.refused()).isFalse();
+        assertThat(w.commission()).isEqualTo(60);
+        assertThat(w.sentAmount()).isEqualTo(2_940);
+        assertThat(w.received()).isEqualTo(2_880);
+        assertThat(w.received()).isLessThan(w.mp());
+        assertThat(w.sdAfter()).isEqualTo(7_000); // seul le montant saisi est débité
     }
 
     @Test
-    void withdrawalScenarioB_appliesOnePercentOfInitialSd_andNoCommissionWhileSpBelowSd() {
-        // SD = 100 000 ; SP = 98 250 ; MR = 49 250
-        var w = FinancialFormulas.withdrawal(100_000, 98_250, 49_250, R);
-        assertThat(w.scenario()).isEqualTo(WithdrawalScenario.B_PARTIAL);
-        assertThat(w.onePercentOfSd()).isEqualTo(1_000);              // 1/100 × SD initial
-        assertThat(w.sdAfter()).isEqualTo(100_000 - (49_250 + 1_000)); // 49 750
-        assertThat(w.spFormula()).isEqualTo(98_250 - 49_250);          // 49 000
-        assertThat(w.cp()).isZero();                                   // SP - SD = -750 ≤ 0
-        assertThat(w.spAfter()).isEqualTo(49_000);
-        assertThat(w.sdDebit()).isEqualTo(50_250);
+    void withdrawalByABusinessTakes1Percent() {
+        var w = FinancialFormulas.withdrawal(50_000, 20_000, FinancialFormulas.WITHDRAWAL_RATE_BUSINESS, 350, R);
+        assertThat(w.commission()).isEqualTo(200);
+        assertThat(w.sentAmount()).isEqualTo(19_800);
+        assertThat(w.received()).isEqualTo(19_450);
+        assertThat(w.sdAfter()).isEqualTo(30_000);
     }
 
     @Test
-    void withdrawalScenarioB_generatesCommissionWhenSpExceedsSd() {
-        // SD = 200 000 ; SP = 200 000 (aucun frais SasPay non recouvré) ; MR = 50 000
-        var w = FinancialFormulas.withdrawal(200_000, 200_000, 50_000, R);
-        assertThat(w.onePercentOfSd()).isEqualTo(2_000);
-        assertThat(w.sdAfter()).isEqualTo(148_000);
-        assertThat(w.spFormula()).isEqualTo(150_000);
-        assertThat(w.cp()).isEqualTo(2_000);         // SP - SD = 150 000 - 148 000
-        assertThat(w.spAfter()).isEqualTo(148_000);  // la commission prélevée sort du solde réel du client
+    void withdrawalOfTheWholeBalanceIsAllowedButNeverMore() {
+        var all = FinancialFormulas.withdrawal(5_000, 5_000, FinancialFormulas.WITHDRAWAL_RATE_INDIVIDUAL, 98, R);
+        assertThat(all.refused()).isFalse();
+        assertThat(all.sdAfter()).isZero();
+        var more = FinancialFormulas.withdrawal(5_000, 5_001, FinancialFormulas.WITHDRAWAL_RATE_INDIVIDUAL, 98, R);
+        assertThat(more.refused()).isTrue();
+        assertThat(more.refusalReason()).isEqualTo("INSUFFICIENT_BALANCE");
+        assertThat(more.sdAfter()).isEqualTo(5_000);
     }
 
     @Test
-    void withdrawalScenarioC_spEqualsMr_emptiesAccountWithoutCommission() {
-        var w = FinancialFormulas.withdrawal(100_000, 98_250, 98_250, R);
-        assertThat(w.scenario()).isEqualTo(WithdrawalScenario.C_TOTAL);
-        assertThat(w.sdAfter()).isZero();
-        assertThat(w.spAfter()).isZero();
-        assertThat(w.cp()).isZero();
-        assertThat(w.sdDebit()).isEqualTo(100_000);
-    }
-
-    @Test
-    void withdrawalNeverLeavesANegativeSd() {
-        // SD = SP = 1 000 ; MR = 999 : SP - MR > 0 mais SD - (999 + 10) < 0
-        var w = FinancialFormulas.withdrawal(1_000, 1_000, 999, R);
-        assertThat(w.refused()).isTrue();
-        assertThat(w.refusalReason()).isEqualTo("SD_WOULD_BE_NEGATIVE");
+    void withdrawalLeavingNothingToReceiveIsRefused() {
+        var w = FinancialFormulas.withdrawal(10_000, 100, FinancialFormulas.WITHDRAWAL_RATE_INDIVIDUAL, 98, R);
+        assertThat(w.refusalReason()).isEqualTo("AMOUNT_TOO_LOW");
+        assertThat(FinancialFormulas.MIN_WITHDRAWAL).isEqualTo(3_000);
     }
 
     @Test
@@ -137,36 +123,6 @@ class FinancialFormulasTest {
     }
 
     // ---------------------------------------------------------------- montants maximaux annoncés à l'utilisateur
-
-    /** Commission de retrait réelle du compte : 3,2 % + 50, arrondie au franc supérieur. */
-    private static long payoutFee(long mp) {
-        return new BigDecimal(mp).multiply(new BigDecimal("0.032")).setScale(0, RoundingMode.CEILING).longValue() + 50;
-    }
-
-    private static boolean withdrawalAccepted(long sd, long sp, long mp) {
-        long mr = mp - payoutFee(mp);
-        return mr > 0 && !FinancialFormulas.withdrawal(sd, sp, mr, R).refused();
-    }
-
-    @Test
-    void maxWithdrawalIsTheLargestAcceptedAmount() {
-        long[][] cases = { {50_000, 50_000}, {50_000, 48_250}, {10_000, 9_000}, {2_500, 2_400}, {100_000, 60_000}, {3_000, 1_000} };
-        for (long[] c : cases) {
-            long sd = c[0], sp = c[1];
-            long brute = 0;
-            for (long mp = 2_000; mp <= sd * 2; mp++) {
-                if (withdrawalAccepted(sd, sp, mp)) {
-                    brute = mp;
-                }
-            }
-            long max = FinancialFormulas.maxWithdrawal(sd, sp, 2_000, FinancialFormulasTest::payoutFee, R);
-            assertThat(max).as("SD=%d SP=%d", sd, sp).isEqualTo(brute);
-            if (max > 0) {
-                assertThat(withdrawalAccepted(sd, sp, max)).isTrue();
-            }
-        }
-        assertThat(FinancialFormulas.maxWithdrawal(0, 0, 2_000, FinancialFormulasTest::payoutFee, R)).isZero();
-    }
 
     @Test
     void maxTransferIsTheLargestAcceptedAmount() {

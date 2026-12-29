@@ -423,7 +423,7 @@ public class PaymentService {
                 throw BusinessException.unprocessable("NOT_SIMULATED", "This payout was not created by the simulator");
             }
             providerRef = po.getProviderReference();
-            amount = po.getAmount();
+            amount = po.sentToProvider();
         }
         String[] body = new String[1];
         Map<String, String> headers = sandbox.signedEvent(providerRef, outcome, amount, body);
